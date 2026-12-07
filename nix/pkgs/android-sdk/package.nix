@@ -1,11 +1,14 @@
 { androidenv }:
 let
   buildToolsVersion = "35.0.0";
+  platformVersion = "35";
+  imageType = "default";
+  imageAbi = "x86_64";
   composition = androidenv.composeAndroidPackages {
-    platformVersions = [ "35" ];
+    platformVersions = [ platformVersion ];
     buildToolsVersions = [ buildToolsVersion ];
-    abiVersions = [ "x86_64" ];
-    systemImageTypes = [ "default" ];
+    abiVersions = [ imageAbi ];
+    systemImageTypes = [ imageType ];
     includeEmulator = true;
     includeSystemImages = true;
     includeCmake = false;
@@ -17,6 +20,7 @@ composition.androidsdk.overrideAttrs (previous: {
     platforms = [ "x86_64-linux" ];
   };
   passthru = (previous.passthru or { }) // {
-    inherit buildToolsVersion;
+    inherit buildToolsVersion platformVersion;
+    emulatorImage = "system-images;android-${platformVersion};${imageType};${imageAbi}";
   };
 })
