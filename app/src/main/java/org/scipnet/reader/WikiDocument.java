@@ -1,0 +1,475 @@
+package org.scipnet.reader;
+
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Attribute;
+import org.jsoup.nodes.DataNode;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.nodes.Node;
+
+import java.io.UnsupportedEncodingException;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.scipnet.reader.WikiAssetCache.Kind;
+
+/** Rebuilds article markup and grants individual resources and links a per-document local URL. */
+final class WikiDocument {
+    enum Action { ARTICLE, EXTERNAL, IMAGE }
+    record Link(Action action, String destination, URI referer, String fragment) {}
+    record Resource(Kind kind, URI url, int depth) {}
+    private record ResourceKey(Kind kind, URI url) {}
+    private record Theme(int priority, URI url) {}
+
+    private static final String BASE_STYLE =
+            "https://d3g0gp89917ko0.cloudfront.net/v--1e049c54eb7c/common--theme/base/css/style.css";
+    private static final String SIGMA_STYLE = "https://cdn.scpwiki.com/theme/en/sigma/css/sigma.min.css";
+    private static final int MAX_ARTICLE_CHARS = 4 << 20;
+    private static final int MAX_RESOURCES = 512;
+    private static final int MAX_LINKS = 8192;
+    private static final int MAX_DEPTH = 10;
+    private static final Pattern SLUG = Pattern.compile("[a-z0-9][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]*)?");
+    private static final Pattern SRCSET_DESCRIPTOR = Pattern.compile("(?:[1-9][0-9]*w|[0-9]*(?:\\.[0-9]+)?x)");
+    private static final Pattern DATA_ASSET = Pattern.compile(
+            "(?i)data:(image/(?:png|jpeg|gif|webp|avif|bmp)|font/(?:woff2?|ttf|otf)|application/font-woff)"
+                    + ";base64,[a-z0-9+/=\\r\\n]+");
+    private static final Set<String> SCRIPT_TYPES = Set.of(
+            "", "text/javascript", "application/javascript", "module", "application/json", "application/ld+json");
+    private static final Set<String> STRIP_ATTRIBUTES = Set.of(
+            "target", "ping", "download", "attributionsrc", "srcdoc", "autofocus", "nonce",
+            "formaction", "formtarget", "action", "manifest", "background", "allow", "allowfullscreen");
+
+    final String origin = "https://r-" + UUID.randomUUID() + ".scipnet.invalid";
+    final String page = origin + "/article";
+    final URI referer;
+    final byte[] html;
+    private final String slug;
+    private final Map<String, Resource> resources = new LinkedHashMap<>();
+    private final Map<ResourceKey, String> resourcePaths = new LinkedHashMap<>();
+    private final Map<String, Link> links = new LinkedHashMap<>();
+
+    WikiDocument(String slug, String pageUrl, String rawHtml) {
+        this.slug = slug == null ? "" : slug.toLowerCase(Locale.ROOT);
+        URI parsedUrl = WikiAssetCache.resolve(null, pageUrl);
+        referer = parsedUrl != null && WikiAssetCache.wikiHost(parsedUrl.getHost()) ? parsedUrl
+                : URI.create("https://scpwiki.com/" + (SLUG.matcher(this.slug).matches() ? this.slug : ""));
+        boolean truncated = rawHtml != null && rawHtml.length() > MAX_ARTICLE_CHARS;
+        Document source = Jsoup.parse(rawHtml == null ? "" : truncated ? rawHtml.substring(0, MAX_ARTICLE_CHARS) : rawHtml);
+        Document result = shell();
+        Element head = result.head();
+        head.appendElement("link").attr("rel", "stylesheet").attr("href", origin + "/static/fallback.css");
+        Set<URI> themes = new LinkedHashSet<>();
+        themes.add(URI.create(BASE_STYLE));
+        themes.add(URI.create(SIGMA_STYLE));
+        collectThemes(source).stream().sorted(Comparator.comparingInt(Theme::priority))
+                .forEach(theme -> themes.add(theme.url()));
+        for (URI theme : themes) {
+            head.appendElement("link").attr("rel", "stylesheet").attr("href", register(theme, Kind.STYLE, 0));
+        }
+        head.appendElement("script").attr("src", origin + "/static/compat.js");
+        rewrite(source, referer, 0, false);
+        moveHead(source, result);
+        head.appendElement("link").attr("rel", "stylesheet").attr("href", origin + "/static/layout.css");
+
+        Element body = result.body();
+        for (String attribute : List.of("class", "style", "dir", "lang")) {
+            if (source.body().hasAttr(attribute)) {
+                body.attr(attribute, source.body().attr(attribute));
+            }
+        }
+        body.id("html-body");
+        Element main = body.appendElement("div").id("skrollr-body")
+                .appendElement("div").id("container-wrap-wrap")
+                .appendElement("div").id("container-wrap")
+                .appendElement("div").id("container")
+                .appendElement("div").id("content-wrap")
+                .appendElement("main").id("main-content");
+        Element originalContent = source.getElementById("page-content");
+        Element content;
+        if (originalContent != null && originalContent != source.body() && originalContent.closest("body") == source.body()) {
+            main.appendChild(originalContent);
+            content = originalContent;
+        } else {
+            content = main.appendElement("div").id("page-content");
+            moveChildren(source.body(), content);
+        }
+        if (truncated) {
+            content.appendElement("p").text("This article was shortened in the reader.");
+            String fullArticle = registerLink(Action.EXTERNAL, referer.toASCIIString());
+            if (fullArticle != null) {
+                content.appendElement("p").appendElement("a").attr("href", fullArticle)
+                        .text("Read the full article in your browser");
+            }
+        }
+        html = bytes(result);
+    }
+
+    synchronized Resource resource(String path) {
+        return resources.get(path);
+    }
+
+    Link link(String path) {
+        return links.get(path);
+    }
+
+    String csp(boolean embed) {
+        return "default-src 'none'; base-uri 'none'; connect-src 'none'; object-src 'none'; "
+                + "worker-src 'none'; form-action 'none'; " + (embed ? "" : "frame-ancestors 'none'; ")
+                + "frame-src " + (embed ? "'none'" : origin + "/embed/") + "; "
+                + "img-src data: " + origin + "/image/; "
+                + "font-src data: " + origin + "/font/; "
+                + "style-src 'unsafe-inline' " + origin + "/style/ " + origin + "/static/; "
+                + "script-src " + (embed ? "'none'" : "'unsafe-inline' " + origin + "/script/ " + origin + "/static/")
+                + "; sandbox" + (embed ? "" : " allow-scripts") + ";";
+    }
+
+    String rewriteCss(String css, URI base, int depth) {
+        return WikiCss.rewrite(css, (value, imported) -> {
+            if (!imported && value.startsWith("#")) {
+                return value;
+            }
+            if (!imported && dataAsset(value, null)) {
+                return value;
+            }
+            URI remote = WikiAssetCache.resolve(base, value);
+            // Sigma's site-header backdrop obscures article text when the header is absent.
+            if (remote != null && "cdn.scpwiki.com".equals(remote.getHost())
+                    && "/theme/en/sigma/images/body_bg.svg".equals(remote.getPath())) {
+                return null;
+            }
+            Kind kind = imported ? Kind.STYLE : WikiAssetCache.looksLikeFont(remote) ? Kind.FONT : Kind.IMAGE;
+            String local = register(remote, kind, depth + 1);
+            return local == null || remote.getRawFragment() == null ? local : local + "#" + remote.getRawFragment();
+        });
+    }
+
+    byte[] rewriteEmbed(String html, URI base, int depth) {
+        Document source = Jsoup.parse(html);
+        rewrite(source, base, depth, true);
+        Document result = shell();
+        result.head().appendElement("link").attr("rel", "stylesheet").attr("href", origin + "/static/fallback.css");
+        moveHead(source, result);
+        result.body().attr("style", source.body().attr("style")).attr("class", source.body().className());
+        moveChildren(source.body(), result.body());
+        return bytes(result);
+    }
+
+    private void rewrite(Document source, URI base, int depth, boolean embed) {
+        source.select("base, meta, applet, portal, fencedframe, foreignObject").remove();
+        for (Element el : source.getAllElements()) {
+            for (Attribute attribute : el.attributes().asList()) {
+                String key = attribute.getKey().toLowerCase(Locale.ROOT);
+                if (STRIP_ATTRIBUTES.contains(key) || (embed && key.startsWith("on"))) {
+                    el.removeAttr(attribute.getKey());
+                }
+            }
+            if (el.hasAttr("style")) {
+                el.attr("style", rewriteCss(el.attr("style"), base, depth));
+            }
+        }
+        for (Element style : source.select("style")) {
+            String css = rewriteCss(style.data(), base, depth);
+            style.empty().appendChild(new DataNode(css));
+        }
+        for (Element link : source.select("link")) {
+            if (!"stylesheet".equalsIgnoreCase(link.attr("rel").trim())
+                    || !resourceAttr(link, "href", base, Kind.STYLE, depth)) {
+                link.remove();
+            } else {
+                link.removeAttr("integrity");
+            }
+        }
+        for (Element script : source.select("script")) {
+            if (embed || !SCRIPT_TYPES.contains(script.attr("type").trim().toLowerCase(Locale.ROOT))
+                    || (script.hasAttr("src") && !resourceAttr(script, "src", base, Kind.SCRIPT, depth))) {
+                script.remove();
+            }
+        }
+        for (Element frame : source.select("iframe, frame")) {
+            URI url = WikiAssetCache.resolve(base, frame.attr("src"));
+            String local = !embed ? register(url, Kind.EMBED, depth + 1) : null;
+            if (local != null) {
+                frame.tagName("iframe").attr("src", local).attr("sandbox", "")
+                        .attr("title", frame.attr("title").trim().isEmpty() ? "Wiki embed" : frame.attr("title"));
+                frame.after(mediaLink(url, "Open original embed in browser"));
+            } else if (url != null && !embed) {
+                frame.replaceWith(mediaLink(url, "Open embedded content in browser"));
+            } else {
+                frame.remove();
+            }
+        }
+        for (Element media : source.select("object, embed, video, audio")) {
+            Element child = media.selectFirst("source[src]");
+            URI url = WikiAssetCache.resolve(base, media.is("object") ? media.attr("data")
+                    : media.hasAttr("src") ? media.attr("src") : child == null ? "" : child.attr("src"));
+            if (!embed && url != null) {
+                media.replaceWith(mediaLink(url, "Open embedded media in browser"));
+            } else {
+                media.remove();
+            }
+        }
+        for (Element image : source.select("img")) {
+            URI remote = WikiAssetCache.resolve(base, image.hasAttr("src") ? image.attr("src") : image.attr("data-src"));
+            String original = image.hasAttr("src") ? image.attr("src") : image.attr("data-src");
+            if (!dataAsset(original, Kind.IMAGE)) {
+                String local = register(remote, Kind.IMAGE, depth);
+                if (local != null) {
+                    image.attr("src", local);
+                } else {
+                    image.removeAttr("src");
+                }
+            }
+            rewriteSrcset(image, base, depth);
+            Element wrapper = image.closest("picture");
+            if (wrapper == null) {
+                wrapper = image;
+            }
+            if (!embed && remote != null && wrapper.closest("a, button, label") == null) {
+                URI approved = WikiAssetCache.approved(remote, Kind.IMAGE);
+                String target = registerLink(approved != null ? Action.IMAGE : Action.EXTERNAL,
+                        (approved != null ? approved : remote).toASCIIString());
+                if (target != null) {
+                    wrapper.wrap("<a class=\"scipnet-image-link\"></a>");
+                    wrapper.parent().attr("href", target);
+                    if (image.attr("alt").trim().isEmpty()) {
+                        wrapper.parent().attr("aria-label", "Open image");
+                    }
+                    if (approved == null && image.attr("alt").trim().isEmpty()) {
+                        image.attr("alt", "Open image in browser");
+                    }
+                }
+            }
+        }
+        for (Element src : source.select("picture > source")) {
+            resourceAttr(src, "src", base, Kind.IMAGE, depth);
+            rewriteSrcset(src, base, depth);
+        }
+        for (Element svg : source.select("svg image, svg use, svg feImage")) {
+            for (String href : List.of("href", "xlink:href")) {
+                if (svg.hasAttr(href) && !svg.attr(href).startsWith("#")) {
+                    resourceAttr(svg, href, base, Kind.IMAGE, depth);
+                }
+            }
+        }
+        for (Element anchor : source.select("a[href], area[href]")) {
+            rewriteLink(anchor, base, embed);
+        }
+    }
+
+    private void rewriteLink(Element anchor, URI base, boolean embed) {
+        String href = anchor.attr("href").trim();
+        if (links.containsKey(localPath(href)) || href.startsWith("#")) {
+            return;
+        }
+        if (!embed && href.regionMatches(true, 0, "javascript:", 0, "javascript:".length())) {
+            String id = anchor.id();
+            if (id.startsWith("footnoteref-")) {
+                anchor.attr("href", "#footnote-" + id.substring("footnoteref-".length()));
+            }
+            return;
+        }
+        URI url = WikiAssetCache.resolve(base, href);
+        if (url == null || embed) {
+            anchor.removeAttr("href");
+            return;
+        }
+        URI image = WikiAssetCache.approved(url, Kind.IMAGE);
+        String article = articleSlug(url);
+        String target;
+        if (image != null && WikiAssetCache.looksLikeImage(image)) {
+            target = registerLink(Action.IMAGE, image.toASCIIString());
+        } else if (article != null && url.getRawFragment() != null && article.equals(slug)) {
+            target = "#" + url.getRawFragment();
+        } else if (article != null) {
+            target = registerLink(Action.ARTICLE, article, url.getRawFragment());
+        } else {
+            target = registerLink(Action.EXTERNAL, url.toASCIIString());
+        }
+        if (target == null) {
+            anchor.removeAttr("href");
+        } else {
+            anchor.attr("href", target);
+        }
+    }
+
+    private String articleSlug(URI url) {
+        String path = url.getPath();
+        if (!WikiAssetCache.wikiHost(url.getHost()) || url.getRawQuery() != null || path.length() < 2) {
+            return null;
+        }
+        String candidate = path.substring(1).toLowerCase(Locale.ROOT);
+        return SLUG.matcher(candidate).matches() && !candidate.startsWith("system:")
+                && !candidate.startsWith("forum:") && !candidate.startsWith("random:") ? candidate : null;
+    }
+
+    private List<Theme> collectThemes(Document source) {
+        List<Theme> themes = new ArrayList<>();
+        for (Element frame : source.select("iframe[src]")) {
+            URI url = WikiAssetCache.resolve(referer, frame.attr("src").replace("{", "%7B").replace("}", "%7D"));
+            if (url == null || !"interwiki.scpwiki.com".equalsIgnoreCase(url.getHost())
+                    || !"/styleFrame.html".equals(url.getPath())) {
+                continue;
+            }
+            frame.remove();
+            Map<String, String> params = parameters(url.getRawQuery());
+            int priority = 0;
+            try {
+                priority = Integer.parseInt(params.get("priority"));
+            } catch (NumberFormatException ignored) {
+                // The default theme priority is 0.
+            }
+            for (String field : List.of("theme", "css")) {
+                String value = params.getOrDefault(field, "");
+                if (!value.startsWith("/") && !value.startsWith("https://") && !value.startsWith("http://")) {
+                    continue;
+                }
+                URI css = WikiAssetCache.approved(WikiAssetCache.resolve(referer, value), Kind.STYLE);
+                if (css != null) {
+                    themes.add(new Theme(priority, css));
+                }
+            }
+        }
+        return themes;
+    }
+
+    private static Map<String, String> parameters(String query) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (query != null) {
+            for (String part : query.split("&")) {
+                int equals = part.indexOf('=');
+                if (equals > 0) {
+                    try {
+                        result.put(part.substring(0, equals), URLDecoder.decode(part.substring(equals + 1), "UTF-8"));
+                    } catch (IllegalArgumentException ignored) {
+                        // Malformed parameter.
+                    } catch (UnsupportedEncodingException impossible) {
+                        throw new AssertionError(impossible);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private boolean resourceAttr(Element element, String attribute, URI base, Kind kind, int depth) {
+        String local = register(WikiAssetCache.resolve(base, element.attr(attribute)), kind, depth);
+        if (local == null) {
+            element.removeAttr(attribute);
+            return false;
+        }
+        element.attr(attribute, local);
+        return true;
+    }
+
+    private void rewriteSrcset(Element element, URI base, int depth) {
+        if (!element.hasAttr("srcset")) {
+            return;
+        }
+        List<String> rewritten = new ArrayList<>();
+        for (String candidate : element.attr("srcset").split(",")) {
+            String[] parts = candidate.trim().split("\\s+", 2);
+            if (parts.length == 2 && !SRCSET_DESCRIPTOR.matcher(parts[1]).matches()) {
+                continue;
+            }
+            String url = register(WikiAssetCache.resolve(base, parts[0]), Kind.IMAGE, depth);
+            if (url != null) {
+                rewritten.add(url + (parts.length == 2 ? " " + parts[1] : ""));
+            }
+        }
+        if (rewritten.isEmpty()) {
+            element.removeAttr("srcset");
+        } else {
+            element.attr("srcset", String.join(", ", rewritten));
+        }
+    }
+
+    private synchronized String register(URI raw, Kind kind, int depth) {
+        URI url = WikiAssetCache.approved(raw, kind);
+        if (url == null || depth > MAX_DEPTH) {
+            return null;
+        }
+        ResourceKey key = new ResourceKey(kind, url);
+        String path = resourcePaths.get(key);
+        if (path == null) {
+            if (resources.size() >= MAX_RESOURCES) {
+                return null;
+            }
+            path = "/" + kind.path + "/" + resources.size();
+            resources.put(path, new Resource(kind, url, depth));
+            resourcePaths.put(key, path);
+        }
+        return origin + path;
+    }
+
+    private String registerLink(Action action, String destination) {
+        return registerLink(action, destination, null);
+    }
+
+    private String registerLink(Action action, String destination, String fragment) {
+        if (links.size() >= MAX_LINKS) {
+            return null;
+        }
+        String path = "/go/" + links.size();
+        links.put(path, new Link(action, destination, referer, fragment));
+        return origin + path;
+    }
+
+    String localPath(String url) {
+        return url.startsWith(origin + "/") ? url.substring(origin.length()) : "";
+    }
+
+    private Element mediaLink(URI url, String label) {
+        String link = registerLink(Action.EXTERNAL, url.toASCIIString());
+        Element note = new Element("span").addClass("scipnet-embed-note");
+        if (link == null) {
+            note.text(label);
+        } else {
+            note.appendElement("a").attr("href", link).text(label);
+        }
+        return note;
+    }
+
+    private static boolean dataAsset(String value, Kind kind) {
+        if (value.length() > 512 * 1024 || !value.regionMatches(true, 0, "data:", 0, 5)) {
+            return false;
+        }
+        Matcher match = DATA_ASSET.matcher(value);
+        return match.matches() && (kind != Kind.IMAGE || match.group(1).toLowerCase(Locale.ROOT).startsWith("image/"));
+    }
+
+    private static Document shell() {
+        Document result = Document.createShell("");
+        result.outputSettings().prettyPrint(false);
+        result.head().appendElement("meta").attr("charset", "utf-8");
+        result.head().appendElement("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1");
+        return result;
+    }
+
+    private static void moveHead(Document from, Document to) {
+        for (Element element : from.head().select("link, style, script")) {
+            to.head().appendChild(element);
+        }
+    }
+
+    private static void moveChildren(Element from, Element to) {
+        for (Node node : new ArrayList<>(from.childNodes())) {
+            to.appendChild(node);
+        }
+    }
+
+    private static byte[] bytes(Document document) {
+        return ("<!doctype html>" + document.outerHtml()).getBytes(StandardCharsets.UTF_8);
+    }
+}

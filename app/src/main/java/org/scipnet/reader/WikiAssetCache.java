@@ -1,0 +1,394 @@
+package org.scipnet.reader;
+
+import android.content.Context;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Locale;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+import javax.net.ssl.HttpsURLConnection;
+
+/** Type-scoped HTTPS fetcher and private, bounded cache shared by both image surfaces. */
+final class WikiAssetCache {
+    enum Kind {
+        STYLE("style", 2 << 20, "text/css"),
+        FONT("font", 3 << 20, "font/*"),
+        IMAGE("image", 16 << 20, "image/*"),
+        SCRIPT("script", 1 << 20, "text/javascript, application/javascript"),
+        EMBED("embed", 1 << 20, "text/html");
+
+        final String path;
+        final int maxBytes;
+        final String accept;
+
+        Kind(String path, int maxBytes, String accept) {
+            this.path = path;
+            this.maxBytes = maxBytes;
+            this.accept = accept;
+        }
+    }
+
+    record Asset(File file, URI url, String mime) {}
+
+    private static final long MAX_CACHE_BYTES = 64L << 20;
+    private static final int MAX_CACHE_ENTRIES = 512;
+    private static final int TIMEOUT_MS = 4_000;
+    private static final int MAX_REDIRECTS = 4;
+    private static final Semaphore DOWNLOADS = new Semaphore(4);
+    private static final Object DISK = new Object();
+    private static final Object[] KEYS = new Object[32];
+    static {
+        Arrays.setAll(KEYS, ignored -> new Object());
+    }
+
+    private static final Set<String> WIKI_HOSTS = Set.of(
+            "scpwiki.com", "www.scpwiki.com", "scp-wiki.wikidot.com",
+            "scp-wiki.net", "www.scp-wiki.net");
+    private static final String WIKI_FILES = "scp-wiki.wdfiles.com";
+    private static final String WIKI_CDN = "cdn.scpwiki.com";
+    private static final String WIKI_CDN_STORAGE = "scp-wiki-cdn.nyc3.cdn.digitaloceanspaces.com";
+    private static final String WIKIDOT_CDN = "d3g0gp89917ko0.cloudfront.net";
+    private static final String HIGHLIGHTER = "/Black-Highlighter/";
+    private static final Pattern STATIC_PATH = Pattern.compile("^/v--[a-zA-Z0-9-]+/common--(?:theme|images|javascript|modules)/.+$");
+    private static final Pattern WIKI_LIBRARY = Pattern.compile(
+            "^/v--[a-zA-Z0-9-]+/common--javascript/(?:jquery(?:\\.min|-ui\\.min|\\.form)?|skrollr(?:\\.min)?)\\.js$");
+    private static final Pattern WIKI_HTML_BLOCK = Pattern.compile("^/[a-zA-Z0-9:_-]+/html/[a-fA-F0-9-]+$");
+    // Wikidot stores some attachments with literal "%20" in the filename.
+    private static final Pattern ENCODED_PATH_SEPARATOR = Pattern.compile("(?i)%(?:2e|2f|5c|25(?!20)|00)");
+    private static final Pattern IMAGE_EXTENSION = Pattern.compile("(?i).+\\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg)$");
+    private static final Pattern FONT_EXTENSION = Pattern.compile("(?i).+\\.(?:woff2?|ttf|otf|eot)$");
+    private static final Set<String> IMAGE_TYPES = Set.of(
+            "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif",
+            "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml");
+    private static final Set<String> FONT_TYPES = Set.of(
+            "font/woff", "font/woff2", "font/ttf", "font/otf", "application/font-woff",
+            "application/x-font-woff", "application/x-font-ttf", "application/x-font-opentype",
+            "application/vnd.ms-fontobject");
+    private static final Set<String> SCRIPT_TYPES = Set.of(
+            "application/javascript", "application/x-javascript", "text/javascript");
+
+    private final File directory;
+
+    WikiAssetCache(Context context) {
+        directory = new File(context.getNoBackupFilesDir(), "wiki-assets-v1");
+    }
+
+    static boolean wikiHost(String host) {
+        return host != null && WIKI_HOSTS.contains(host.toLowerCase(Locale.ROOT));
+    }
+
+    /** Resolve before checking scope. Reject browser/Java ambiguities such as backslashes. */
+    static URI resolve(URI base, String reference) {
+        if (reference == null || reference.trim().isEmpty() || reference.length() > 4096
+                || reference.indexOf('\\') >= 0
+                || reference.chars().anyMatch(c -> c < 32 || c == 127)) {
+            return null;
+        }
+        try {
+            URI uri = new URI(reference.trim().replace(" ", "%20"));
+            // URI.resolve does not preserve the path for query-only references.
+            if (base != null && reference.trim().startsWith("?")) {
+                uri = new URI(base.toASCIIString().split("[?#]", 2)[0] + uri.toASCIIString());
+            } else if (base != null) {
+                uri = base.resolve(uri);
+            }
+            if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    || uri.getHost() == null || uri.getRawUserInfo() != null
+                    || (uri.getPort() != -1 && uri.getPort() != ("https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80))) {
+                return null;
+            }
+            return uri.normalize();
+        } catch (URISyntaxException ignored) {
+            return null;
+        }
+    }
+
+    static URI approved(URI uri, Kind kind) {
+        if (uri == null) {
+            return null;
+        }
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        String path = uri.getRawPath();
+        if (path == null || path.isEmpty() || ENCODED_PATH_SEPARATOR.matcher(path).find()
+                || path.indexOf(';') >= 0 || path.contains("//")) {
+            return null;
+        }
+        boolean files = WIKI_FILES.equals(host) || wikiHost(host);
+        boolean attachment = files && path.startsWith("/local--files/");
+        boolean cdn = (WIKI_CDN.equals(host) || WIKI_CDN_STORAGE.equals(host))
+                && (path.startsWith("/theme/") || path.startsWith("/files/"));
+        boolean wikidot = WIKIDOT_CDN.equals(host) && STATIC_PATH.matcher(path).matches();
+        boolean highlighter = "nu-scptheme.github.io".equals(host) && path.startsWith(HIGHLIGHTER);
+        boolean inter = "rsms.me".equals(host) && path.startsWith("/inter/");
+        boolean awesome = ("maxcdn.bootstrapcdn.com".equals(host) || "stackpath.bootstrapcdn.com".equals(host))
+                && path.startsWith("/font-awesome/");
+        boolean allowed = switch (kind) {
+            case STYLE -> attachment || cdn || wikidot || highlighter
+                    || (inter && path.endsWith(".css")) || (awesome && path.endsWith(".css"))
+                    || (files && path.startsWith("/local--code/"))
+                    || ("fonts.googleapis.com".equals(host) && (path.equals("/css") || path.equals("/css2")));
+            case IMAGE -> attachment || cdn || wikidot || highlighter;
+            case FONT -> attachment || cdn || wikidot || highlighter
+                    || ((inter || awesome) && looksLikeFont(uri))
+                    || ("fonts.gstatic.com".equals(host) && path.startsWith("/s/"));
+            case SCRIPT -> WIKIDOT_CDN.equals(host) && WIKI_LIBRARY.matcher(path).matches()
+                    && uri.getRawQuery() == null;
+            case EMBED -> files && uri.getRawQuery() == null
+                    && (path.startsWith("/local--html/") || WIKI_HTML_BLOCK.matcher(path).matches());
+        };
+        if (!allowed) {
+            return null;
+        }
+        // Upgrade legacy Wiki asset links and deliberately drop the fragment from fetch/cache keys.
+        return URI.create("https://" + host + path
+                + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery()));
+    }
+
+    static boolean looksLikeImage(URI uri) {
+        return uri != null && IMAGE_EXTENSION.matcher(uri.getPath()).matches();
+    }
+
+    static boolean looksLikeFont(URI uri) {
+        return uri != null && ("fonts.gstatic.com".equalsIgnoreCase(uri.getHost())
+                || FONT_EXTENSION.matcher(uri.getPath()).matches());
+    }
+
+    Asset load(URI target, Kind kind, URI referer) throws IOException {
+        URI url = approved(target, kind);
+        if (url == null) {
+            throw new IOException("Asset URL is not allowed");
+        }
+        String key = digest(kind.name() + " " + url.toASCIIString());
+        synchronized (KEYS[(key.hashCode() & Integer.MAX_VALUE) % KEYS.length]) {
+            Asset cached = cacheEntry(key, kind);
+            if (cached != null) {
+                return cached;
+            }
+            try {
+                if (!DOWNLOADS.tryAcquire(TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                    throw new IOException("Asset download queue is full");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Asset load interrupted", interrupted);
+            }
+            try {
+                return download(url, kind, referer, key);
+            } finally {
+                DOWNLOADS.release();
+            }
+        }
+    }
+
+    private Asset cacheEntry(String key, Kind kind) {
+        synchronized (DISK) {
+            File body = file(key, ".body");
+            if (!body.isFile() || body.length() <= 0 || body.length() > kind.maxBytes) {
+                return null;
+            }
+            Properties properties = new Properties();
+            try (InputStream input = new FileInputStream(file(key, ".meta"))) {
+                properties.load(input);
+                URI url = approved(resolve(null, properties.getProperty("url")), kind);
+                String mime = properties.getProperty("mime");
+                if (url != null && mime != null && mime.equals(mime(kind, url, mime))) {
+                    body.setLastModified(System.currentTimeMillis());
+                    return new Asset(body, url, mime);
+                }
+            } catch (IOException | IllegalArgumentException ignored) {
+                // A missing or unreadable cache entry is a cache miss.
+            }
+            return null;
+        }
+    }
+
+    private Asset download(URI url, Kind kind, URI referer, String key) throws IOException {
+        long start = System.nanoTime();
+        for (int i = 0; i <= MAX_REDIRECTS; i++) {
+            checkDeadline(start);
+            HttpsURLConnection connection = (HttpsURLConnection) url.toURL().openConnection();
+            try {
+                connection.setInstanceFollowRedirects(false);
+                connection.setUseCaches(false);
+                connection.setConnectTimeout(TIMEOUT_MS);
+                connection.setReadTimeout(TIMEOUT_MS);
+                connection.setRequestProperty("Accept", kind.accept);
+                connection.setRequestProperty("User-Agent", "SCiPNET-Reader/0.1");
+                if (referer != null && wikiHost(referer.getHost())) {
+                    connection.setRequestProperty("Referer", "https://" + referer.getHost() + "/");
+                }
+                int status = connection.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    url = approved(resolve(url, connection.getHeaderField("Location")), kind);
+                    if (url == null) {
+                        throw new IOException("Asset redirect is not allowed");
+                    }
+                    continue;
+                }
+                if (status != 200 || connection.getContentLengthLong() > kind.maxBytes) {
+                    throw new IOException("Asset could not be loaded (HTTP " + status + ")");
+                }
+                String mime = mime(kind, url, connection.getContentType());
+                if (mime == null) {
+                    throw new IOException("Unexpected asset content type");
+                }
+                return save(connection, key, kind.maxBytes, url, mime, start);
+            } finally {
+                connection.disconnect();
+            }
+        }
+        throw new IOException("Too many asset redirects");
+    }
+
+    private Asset save(HttpsURLConnection connection, String key, int limit, URI url, String mime,
+                       long start) throws IOException {
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+            throw new IOException("Asset cache directory is unavailable");
+        }
+        File temporary = File.createTempFile("asset-", ".part", directory);
+        File temporaryMeta = null;
+        try {
+            try (InputStream input = connection.getInputStream();
+                 FileOutputStream output = new FileOutputStream(temporary)) {
+                byte[] buffer = new byte[8192];
+                int length = 0;
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    checkDeadline(start);
+                    length += read;
+                    if (length > limit) {
+                        throw new IOException("Asset exceeds maximum size");
+                    }
+                    output.write(buffer, 0, read);
+                }
+                if (length == 0) {
+                    throw new IOException("Asset is empty");
+                }
+            }
+            temporaryMeta = File.createTempFile("asset-", ".part", directory);
+            Properties properties = new Properties();
+            properties.setProperty("url", url.toASCIIString());
+            properties.setProperty("mime", mime);
+            try (FileOutputStream output = new FileOutputStream(temporaryMeta)) {
+                properties.store(output, null);
+            }
+            File body = file(key, ".body");
+            File metadata = file(key, ".meta");
+            synchronized (DISK) {
+                // A crash between renames leaves an intentional miss, not mismatched metadata.
+                Files.deleteIfExists(metadata.toPath());
+                Files.move(temporary.toPath(), body.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+                Files.move(temporaryMeta.toPath(), metadata.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                prune(body);
+            }
+            return new Asset(body, url, mime);
+        } finally {
+            temporary.delete();
+            if (temporaryMeta != null) {
+                temporaryMeta.delete();
+            }
+        }
+    }
+
+    private void prune(File protectedBody) {
+        File[] entries = directory.listFiles();
+        if (entries == null) {
+            return;
+        }
+        long bytes = 0;
+        int count = 0;
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (name.endsWith(".part")) {
+                if (System.currentTimeMillis() - entry.lastModified() > TimeUnit.DAYS.toMillis(1)) {
+                    entry.delete();
+                }
+            } else if (name.endsWith(".body")) {
+                File meta = file(name.substring(0, name.length() - 5), ".meta");
+                if (!meta.isFile()) {
+                    entry.delete();
+                } else {
+                    count++;
+                    bytes += entry.length() + meta.length();
+                }
+            } else if (name.endsWith(".meta") && !file(name.substring(0, name.length() - 5), ".body").isFile()) {
+                entry.delete();
+            }
+        }
+        if (bytes <= MAX_CACHE_BYTES && count <= MAX_CACHE_ENTRIES) {
+            return;
+        }
+        Arrays.sort(entries, Comparator.comparingLong(File::lastModified));
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (name.endsWith(".body") && !entry.equals(protectedBody) && entry.isFile()) {
+                File meta = file(name.substring(0, name.length() - 5), ".meta");
+                long size = entry.length() + meta.length();
+                if (entry.delete()) {
+                    meta.delete();
+                    bytes -= size;
+                    count--;
+                    if (bytes <= MAX_CACHE_BYTES && count <= MAX_CACHE_ENTRIES) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    private File file(String key, String suffix) {
+        return new File(directory, key + suffix);
+    }
+
+    private static void checkDeadline(long start) throws IOException {
+        if (Thread.currentThread().isInterrupted() || System.nanoTime() - start > TimeUnit.SECONDS.toNanos(15)) {
+            throw new IOException("Asset download timed out");
+        }
+    }
+
+    private static String mime(Kind kind, URI url, String header) {
+        String type = header == null ? "" : header.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        return switch (kind) {
+            case STYLE -> "text/css".equals(type) || ("text/plain".equals(type)
+                    && url.getRawPath().startsWith("/local--code/")) ? "text/css" : null;
+            case IMAGE -> IMAGE_TYPES.contains(type) ? type : null;
+            case FONT -> FONT_TYPES.contains(type) ? type
+                    : ("application/octet-stream".equals(type) && looksLikeFont(url) ? type : null);
+            case SCRIPT -> SCRIPT_TYPES.contains(type) ? type : null;
+            case EMBED -> "text/html".equals(type) ? type : null;
+        };
+    }
+
+    private static String digest(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            char[] hex = "0123456789abcdef".toCharArray();
+            char[] result = new char[digest.length * 2];
+            for (int i = 0; i < digest.length; i++) {
+                result[i * 2] = hex[(digest[i] & 0xff) >>> 4];
+                result[i * 2 + 1] = hex[digest[i] & 0xf];
+            }
+            return new String(result);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+}

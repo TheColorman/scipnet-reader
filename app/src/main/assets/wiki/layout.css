@@ -1,0 +1,31 @@
+/* Themes expect Wiki chrome and a desktop sidebar, neither of which the reader has. */
+html body #content-wrap {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    margin: 0 auto;
+}
+
+html body #main-content {
+    box-sizing: border-box;
+    width: auto;
+    min-width: 0;
+    max-width: 68rem;
+    margin: 0 auto;
+    padding: 1rem clamp(.8rem, 3.5vw, 2rem) 2rem;
+}
+
+#page-content { overflow-wrap: anywhere; }
+#page-content img { max-width: 100%; }
+#page-content :is(iframe, .scp-image-block, .image-block) { max-width: 100%; }
+#page-content iframe { box-sizing: border-box; }
+#page-content pre { max-width: 100%; overflow-x: auto; }
+#page-content [data-scipnet-hidden] { display: none !important; }
+.scipnet-embed-note { display: block; margin: .4em 0; font-size: .9em; }
+
+@media (max-width: 32rem) {
+    #page-content .scp-image-block:is(.block-left, .block-right) {
+        float: none;
+        margin: 0 auto 1em;
+    }
+}
