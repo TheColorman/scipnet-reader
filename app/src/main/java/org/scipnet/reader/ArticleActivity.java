@@ -1,40 +1,337 @@
 package org.scipnet.reader;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Uri;
 import android.os.Bundle;
+import android.util.Log;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import android.webkit.WebView;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.widget.Toolbar;
 
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 public final class ArticleActivity extends Activity {
-    private static final String EXTRA_ARTICLE = "org.scipnet.reader.ARTICLE";
+    private static final String TAG = "ScipnetReader";
+    private static final String EXTRA_DEMO = "org.scipnet.reader.DEMO";
+    private static final String EXTRA_SLUG = "org.scipnet.reader.SLUG";
+    private static final String EXTRA_TITLE = "org.scipnet.reader.TITLE";
+    private static final String EXTRA_FRAGMENT = "org.scipnet.reader.FRAGMENT";
+    private static final String SCROLL_Y = "reader_scroll_y";
+    private static final String TEXT_SIZE = "text_size";
+    private static final int DEFAULT_SIZE = 100;
+    private static final int MIN_SIZE = 60;
+    private static final int MAX_SIZE = 220;
+    private static final int SIZE_STEP = 15;
+    private static final String LICENSE_URL = "https://creativecommons.org/licenses/by-sa/3.0/";
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private WikiRepository repository;
+    private WikiRepository.Page page;
+    private WikiRenderer renderer;
+    private WebView webView;
+    private Toolbar toolbar;
+    private TextView demoBody;
+    private MenuItem smaller;
+    private MenuItem larger;
+    private MenuItem reset;
+    private MenuItem credits;
+    private String slug;
+    private String fragment;
+    private String sourceUrl;
+    private int textSize;
+    private int restoredScrollY;
+    private boolean loadingImage;
 
     static Intent intent(Context context, Article article) {
-        return new Intent(context, ArticleActivity.class).putExtra(EXTRA_ARTICLE, article.name());
+        return new Intent(context, ArticleActivity.class).putExtra(EXTRA_DEMO, article.name());
+    }
+
+    static Intent intent(Context context, String slug, String title) {
+        return new Intent(context, ArticleActivity.class)
+                .putExtra(EXTRA_SLUG, slug)
+                .putExtra(EXTRA_TITLE, title);
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        String articleName = getIntent().getStringExtra(EXTRA_ARTICLE);
-        Article article;
-        try {
-            article = Article.valueOf(articleName == null ? "" : articleName);
-        } catch (IllegalArgumentException ignored) {
+        textSize = getSharedPreferences("reader", MODE_PRIVATE).getInt(TEXT_SIZE, DEFAULT_SIZE);
+        restoredScrollY = savedInstanceState == null ? -1 : savedInstanceState.getInt(SCROLL_Y, -1);
+        slug = getIntent().getStringExtra(EXTRA_SLUG);
+        fragment = getIntent().getStringExtra(EXTRA_FRAGMENT);
+        if (slug == null) {
+            showDemo();
+            return;
+        }
+        if (!isPageSlug(slug)) {
             finish();
             return;
         }
 
-        setTitle(article.title);
-        setContentView(R.layout.reader);
-        ScreenInsets.applyTo(findViewById(R.id.screen));
+        sourceUrl = new Uri.Builder().scheme("https").authority("scp-wiki.wikidot.com")
+                .appendPath(slug).build().toString();
+        repository = new WikiRepository(this);
+        setContentView(R.layout.wiki_reader);
+        webView = findViewById(R.id.wiki_page);
+        String title = getIntent().getStringExtra(EXTRA_TITLE);
+        setupToolbar(title == null || title.trim().isEmpty() ? slug : title);
+        renderer = new WikiRenderer(this, webView, new WikiRenderer.Navigation() {
+            @Override
+            public void openArticle(String target, String anchor) {
+                if (isPageSlug(target)) {
+                    startActivity(intent(ArticleActivity.this, target, null)
+                            .putExtra(EXTRA_FRAGMENT, anchor));
+                }
+            }
 
-        Toolbar toolbar = findViewById(R.id.reader_toolbar);
-        toolbar.setNavigationOnClickListener(view -> finish());
+            @Override
+            public void openExternal(String url) {
+                openBrowser(url);
+            }
+
+            @Override
+            public void openImage(String url, String referer) {
+                showImage(url, referer);
+            }
+        });
+        findViewById(R.id.retry_page).setOnClickListener(view -> loadPage());
+        findViewById(R.id.open_source).setOnClickListener(view -> openBrowser(sourceLink()));
+        loadPage();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        textSize = getSharedPreferences("reader", MODE_PRIVATE).getInt(TEXT_SIZE, DEFAULT_SIZE);
+        applyTextSize();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (webView != null) {
+            state.putInt(SCROLL_Y, page == null ? restoredScrollY : webView.getScrollY());
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        worker.shutdownNow();
+        if (renderer != null) {
+            renderer.close();
+        }
+        super.onDestroy();
+    }
+
+    private void showDemo() {
+        String name = getIntent().getStringExtra(EXTRA_DEMO);
+        Article article;
+        try {
+            article = Article.valueOf(name == null ? "" : name);
+        } catch (IllegalArgumentException ignored) {
+            finish();
+            return;
+        }
+        setContentView(R.layout.reader);
+        setupToolbar(getText(R.string.app_name));
+        setTitle(article.title);
         ((TextView) findViewById(R.id.article_number)).setText(article.number);
         ((TextView) findViewById(R.id.article_title)).setText(article.title);
         ((TextView) findViewById(R.id.article_summary)).setText(article.summary);
-        ((TextView) findViewById(R.id.article_body)).setText(article.body);
+        demoBody = findViewById(R.id.article_body);
+        demoBody.setText(article.body);
+    }
+
+    private void setupToolbar(CharSequence title) {
+        ScreenInsets.applyTo(findViewById(R.id.screen));
+        toolbar = findViewById(R.id.reader_toolbar);
+        toolbar.setTitle(title);
+        toolbar.setNavigationOnClickListener(view -> finish());
+        Menu menu = toolbar.getMenu();
+        smaller = menu.add(R.string.text_smaller);
+        smaller.setOnMenuItemClickListener(item -> changeTextSize(textSize - SIZE_STEP));
+        larger = menu.add(R.string.text_larger);
+        larger.setOnMenuItemClickListener(item -> changeTextSize(textSize + SIZE_STEP));
+        reset = menu.add(R.string.text_reset);
+        reset.setOnMenuItemClickListener(item -> changeTextSize(DEFAULT_SIZE));
+        if (slug != null) {
+            menu.add(R.string.open_source).setOnMenuItemClickListener(item -> {
+                openBrowser(sourceLink());
+                return true;
+            });
+            credits = menu.add(R.string.article_credits);
+            credits.setEnabled(false);
+            credits.setOnMenuItemClickListener(item -> {
+                showCredits();
+                return true;
+            });
+        }
+    }
+
+    private boolean changeTextSize(int requested) {
+        textSize = Math.max(MIN_SIZE, Math.min(MAX_SIZE, requested));
+        getSharedPreferences("reader", MODE_PRIVATE).edit().putInt(TEXT_SIZE, textSize).apply();
+        applyTextSize();
+        return true;
+    }
+
+    private void applyTextSize() {
+        if (webView != null) {
+            webView.getSettings().setTextZoom(
+                    Math.round(textSize * getResources().getConfiguration().fontScale));
+        }
+        if (demoBody != null) {
+            demoBody.setTextSize(18f * textSize / DEFAULT_SIZE);
+        }
+        if (smaller != null) {
+            smaller.setEnabled(textSize > MIN_SIZE);
+            larger.setEnabled(textSize < MAX_SIZE);
+            reset.setEnabled(textSize != DEFAULT_SIZE);
+        }
+    }
+
+    private void loadPage() {
+        findViewById(R.id.page_progress).setVisibility(View.VISIBLE);
+        findViewById(R.id.retry_page).setVisibility(View.GONE);
+        findViewById(R.id.open_source).setVisibility(View.GONE);
+        ((TextView) findViewById(R.id.page_status)).setText(R.string.page_loading);
+        worker.execute(() -> {
+            WikiRepository.Page saved = null;
+            try {
+                saved = repository.cachedPage(slug);
+            } catch (IOException exception) {
+                Log.w(TAG, "Could not read the saved page", exception);
+            }
+            if (saved != null) {
+                WikiRepository.Page cached = saved;
+                runOnUiThread(() -> displayPage(cached));
+                return;
+            }
+            ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
+            if (connectivity == null || connectivity.getActiveNetwork() != null) {
+                try {
+                    WikiRepository.Page fetched = repository.fetchPage(slug);
+                    if (fetched != null) {
+                        runOnUiThread(() -> displayPage(fetched));
+                        return;
+                    }
+                } catch (IOException exception) {
+                    Log.w(TAG, "Could not fetch the page", exception);
+                }
+            }
+            runOnUiThread(this::showPageError);
+        });
+    }
+
+    private void displayPage(WikiRepository.Page loaded) {
+        if (isDestroyed() || isFinishing()) {
+            return;
+        }
+        page = loaded;
+        if (isBrowserUrl(loaded.url())) {
+            sourceUrl = loaded.url();
+        }
+        toolbar.setTitle(loaded.title());
+        setTitle(loaded.title());
+        credits.setEnabled(true);
+        applyTextSize();
+        renderer.show(loaded.slug(), sourceUrl, loaded.html(), fragment, restoredScrollY);
+        findViewById(R.id.reader_status).setVisibility(View.GONE);
+        webView.setVisibility(View.VISIBLE);
+    }
+
+    private void showPageError() {
+        if (isDestroyed() || isFinishing()) {
+            return;
+        }
+        findViewById(R.id.page_progress).setVisibility(View.GONE);
+        findViewById(R.id.retry_page).setVisibility(View.VISIBLE);
+        findViewById(R.id.open_source).setVisibility(View.VISIBLE);
+        ((TextView) findViewById(R.id.page_status)).setText(R.string.page_unavailable);
+    }
+
+    private void showCredits() {
+        if (page == null) {
+            return;
+        }
+        String creator = page.creator();
+        if (creator == null || creator.trim().isEmpty()) {
+            creator = getString(R.string.unknown_author);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.article_credits)
+                .setMessage(getString(R.string.article_credit_details, page.title(), creator, sourceUrl))
+                .setPositiveButton(R.string.open_source, (dialog, button) -> openBrowser(sourceLink()))
+                .setNeutralButton(R.string.open_license, (dialog, button) -> openBrowser(LICENSE_URL))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showImage(String url, String referer) {
+        if (loadingImage || isFinishing() || isDestroyed()) {
+            return;
+        }
+        loadingImage = true;
+        Toast.makeText(this, R.string.image_loading, Toast.LENGTH_SHORT).show();
+        worker.execute(() -> {
+            try {
+                WikiRenderer.Image image = WikiRenderer.loadImage(this, url, referer);
+                runOnUiThread(() -> {
+                    loadingImage = false;
+                    if (!isFinishing() && !isDestroyed() && hasWindowFocus()) {
+                        startActivity(ImageActivity.intent(this, image.file(), image.mime(),
+                                getString(R.string.image_viewer_title)));
+                    }
+                });
+            } catch (IOException exception) {
+                Log.w(TAG, "Could not load the image", exception);
+                runOnUiThread(() -> {
+                    loadingImage = false;
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, R.string.image_unavailable, Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void openBrowser(String url) {
+        if (!isBrowserUrl(url)) {
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (ActivityNotFoundException exception) {
+            Toast.makeText(this, R.string.no_browser, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String sourceLink() {
+        return fragment == null ? sourceUrl : sourceUrl + "#" + fragment;
+    }
+
+    private static boolean isBrowserUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        Uri uri = Uri.parse(url);
+        return ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                && uri.getHost() != null;
+    }
+
+    private static boolean isPageSlug(String value) {
+        return value != null && value.length() <= 255
+                && value.matches("[\\p{L}\\p{N}][\\p{L}\\p{N}:_+.\\-]*");
     }
 }

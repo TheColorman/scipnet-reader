@@ -16,7 +16,7 @@
             style="@style/ArchiveLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/demo_label" />
+            android:text="@string/archive_label" />
 
         <TextView
             style="@style/ArchiveTitle"
@@ -34,15 +34,38 @@
             android:text="@string/archive_intro" />
 
         <TextView
+            android:id="@+id/catalog_status"
+            style="@style/ArchiveSecondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:accessibilityLiveRegion="polite"
+            android:text="@string/catalog_refreshing" />
+
+        <Button
+            android:id="@+id/refresh_catalog"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/catalog_refresh"
+            android:textColor="@color/accent" />
+
+        <LinearLayout
+            android:id="@+id/catalog"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <TextView
             style="@style/ArchiveLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="32dp"
             android:accessibilityHeading="true"
-            android:text="@string/archive_entries" />
+            android:text="@string/demo_label" />
 
         <LinearLayout
-            android:id="@+id/articles"
+            android:id="@+id/demo_articles"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical" />

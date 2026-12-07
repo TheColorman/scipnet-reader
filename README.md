@@ -1,7 +1,7 @@
 # SCiPNET Reader
 
-An Android reader for the SCP Wiki, starting with an offline demo. The demo
-includes two original sample entries; it does not fetch SCP Wiki articles yet.
+An offline-capable Android reader for the SCP Wiki, using the
+[SCP Data API](https://scp-data.tedivm.com/).
 
 ## Run the demo on Linux
 
@@ -23,9 +23,6 @@ installs and opens the app there. It does not install to a connected phone.
 Close the emulator window or press Ctrl+C to stop an emulator started by the
 demo. An already-running emulator stays open.
 
-Tap either sample entry to open it. Use Android Back or the toolbar arrow to
-return to the archive.
-
 ### Emulator and build commands
 
 To start just the emulator (without building the app):
@@ -45,3 +42,21 @@ nix develop --command gradle :app:assembleDebug
 ```
 
 The output is `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Browse and read
+
+- On launch, the app shows the saved catalog and refreshes it when connected.
+  Series, Top Rated, Tales, and other hubs come from the API's daily snapshots.
+  The two original demo entries are always available, even on a fresh offline install.
+- Opening an uncached article may take a moment: the API publishes article
+  bodies in batches, not as individual requests. Previously opened pages and
+  their downloaded assets are available offline.
+- The reader menu has smaller, larger, and reset text sizes. Tap a supported
+  image to open it full-screen with pinch or double-tap zoom and drag to pan.
+- The reader preserves the page's styles and fonts where available. Use
+  **Open on SCP Wiki** for pages or interactions the snapshot cannot reproduce,
+  and **Source and credits** for the author, original link, and license.
+
+Article text is attributed to the SCP Wiki and its authors under
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) unless otherwise
+stated. Individual assets may have separate terms on the source page.
