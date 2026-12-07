@@ -72,6 +72,30 @@
     });
 
     document.addEventListener('click', event => {
+        const proceed = event.target instanceof Element
+            && event.target.closest('button[data-scipnet-continue]');
+        if (proceed) {
+            const notice = proceed.closest('[data-scipnet-warning]');
+            const article = notice?.nextElementSibling;
+            if (article?.matches('[data-scipnet-gated]')) {
+                setHidden(article, false);
+                setHidden(notice, true);
+                article.tabIndex = -1;
+                article.focus({preventScroll: true});
+                const restoredY = Number(article.dataset.scipnetRestoreY);
+                let anchor;
+                try {
+                    if (location.hash) anchor = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+                } catch {
+                    // A malformed fragment shouldn't prevent opening the article.
+                }
+                if (restoredY > 0) window.scrollTo(0, restoredY / window.devicePixelRatio);
+                else if (anchor && article.contains(anchor)) anchor.scrollIntoView();
+                else window.scrollTo(0, 0);
+                event.preventDefault();
+                return;
+            }
+        }
         const anchor = event.target instanceof Element && event.target.closest('a');
         if (!anchor) return;
         if (anchor.classList.contains('collapsible-block-link')) {

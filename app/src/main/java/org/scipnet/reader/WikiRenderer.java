@@ -93,10 +93,10 @@ final class WikiRenderer {
         pending = builder.submit(() -> {
             WikiDocument prepared;
             try {
-                prepared = new WikiDocument(slug, pageUrl, rawHtml);
+                prepared = new WikiDocument(slug, pageUrl, rawHtml, scrollY);
             } catch (RuntimeException malformed) {
                 prepared = new WikiDocument(slug, pageUrl,
-                        "<p>This article could not be formatted in the reader.</p>");
+                        "<p>This article could not be formatted in the reader.</p>", 0);
             }
             WikiDocument document = prepared;
             if (!Thread.currentThread().isInterrupted()) {
@@ -104,9 +104,10 @@ final class WikiRenderer {
                     if (!closed && requested == generation) {
                         view.stopLoading();
                         page = document;
-                        restoreScrollY = scrollY;
-                        view.loadUrl(fragment == null || scrollY >= 0
-                                ? document.page : document.page + "#" + fragment);
+                        restoreScrollY = document.hasArticleWarning ? 0 : scrollY;
+                        boolean followFragment = fragment != null
+                                && (scrollY < 0 || (scrollY == 0 && document.hasArticleWarning));
+                        view.loadUrl(followFragment ? document.page + "#" + fragment : document.page);
                     }
                 });
             }

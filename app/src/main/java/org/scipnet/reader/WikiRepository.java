@@ -24,15 +24,14 @@ import java.util.Map;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
-/** Blocking access to the SCP Data API and the durable, app-private offline copy. */
+/** Blocking access to Wiki articles and the durable, app-private offline copy. */
 final class WikiRepository {
     record Page(String slug, String title, String url, String creator, String html) {}
 
-    private static final String WIKI = "https://scp-wiki.wikidot.com/";
     private static final List<String> FEATURED = List.of(
             "scp-series", "scp-series-2", "scp-series-3", "scp-series-4", "scp-series-5",
             "scp-series-6", "scp-series-7", "scp-series-8", "scp-series-9", "scp-series-10",
-            "top-rated-pages-this-month", "foundation-tales", "series-archive", "canon-hub",
+            "lost-scp-series", "top-rated-pages-this-month", "foundation-tales", "series-archive", "canon-hub",
             "goi-formats");
     private static final Pattern SLUG = Pattern.compile("[a-z0-9][a-z0-9_:-]{0,199}");
     private static final Pattern RELATIVE_JSON =
@@ -141,59 +140,70 @@ final class WikiRepository {
         if (cached != null) {
             return cached;
         }
-        if (FEATURED.contains(normalized)) {
-            refreshHubs();
-            Page hub = cachedPage(normalized);
-            if (hub != null) {
-                return hub;
-            }
-            throw new IOException("Hub not found: " + normalized);
-        }
 
-        List<String> kinds = normalized.startsWith("scp-")
-                ? List.of("items", "tales", "goi") : List.of("tales", "goi", "items");
-        IOException indexFailure = null;
-        for (String kind : kinds) {
-            WikiDataSource.checkInterrupted();
-            Entry metadata;
-            try {
-                synchronized (INDEX_WRITERS.get(kind)) {
-                    WikiDataSource.checkInterrupted();
-                    metadata = findMetadata(kind, normalized);
-                }
-            } catch (IOException e) {
+        IOException apiFailure = null;
+        if (!FEATURED.contains(normalized)) {
+            List<String> kinds = normalized.startsWith("scp-")
+                    ? List.of("items", "tales", "goi") : List.of("tales", "goi", "items");
+            for (String kind : kinds) {
                 WikiDataSource.checkInterrupted();
-                if (indexFailure == null) {
-                    indexFailure = e;
-                } else {
-                    indexFailure.addSuppressed(e);
+                Entry article;
+                try {
+                    Entry metadata;
+                    synchronized (INDEX_WRITERS.get(kind)) {
+                        WikiDataSource.checkInterrupted();
+                        metadata = findMetadata(kind, normalized);
+                    }
+                    if (metadata == null) {
+                        continue;
+                    }
+                    article = metadata.html() != null ? metadata : fetchContent(kind, metadata);
+                } catch (IOException e) {
+                    WikiDataSource.checkInterrupted();
+                    apiFailure = rememberFailure(apiFailure, e);
+                    continue;
                 }
-                continue;
-            }
-            if (metadata != null) {
-                Entry article = metadata.html() != null ? metadata : fetchContent(kind, metadata);
-                saveArticle(article.slug(), article);
-                return article.toPage();
+                return saveArticle(article);
             }
         }
 
         // Standalone links can target a hub not already in the offline snapshot.
         try {
+            WikiDataSource.checkInterrupted();
             refreshHubs();
             Page hub = cachedPage(normalized);
             if (hub != null) {
                 return hub;
             }
         } catch (IOException e) {
-            if (indexFailure != null) {
-                e.addSuppressed(indexFailure);
+            WikiDataSource.checkInterrupted();
+            apiFailure = rememberFailure(apiFailure, e);
+        }
+
+        // A catalog can link to a canonical page that is not in the dataset.
+        WikiPageFallback.Article article;
+        try {
+            article = WikiPageFallback.fetch(normalized);
+            if (article.html().length() > MAX_HTML_CHARS) {
+                throw new IOException("SCP Wiki article is too large");
+            }
+        } catch (IOException e) {
+            WikiDataSource.checkInterrupted();
+            if (apiFailure != null) {
+                e.addSuppressed(apiFailure);
             }
             throw new IOException("Couldn't look up page: " + normalized, e);
         }
-        if (indexFailure != null) {
-            throw new IOException("Couldn't look up page: " + normalized, indexFailure);
+        return saveArticle(new Entry(normalized, normalized, article.title(), article.creator(),
+                null, article.html()));
+    }
+
+    private static IOException rememberFailure(IOException previous, IOException failure) {
+        if (previous == null) {
+            return failure;
         }
-        throw new IOException("Page not found: " + normalized);
+        previous.addSuppressed(failure);
+        return previous;
     }
 
     private Map<String, Page> readHubs(Predicate<String> wanted) throws IOException {
@@ -301,7 +311,8 @@ final class WikiRepository {
                          String contentFile, String html) {
         Page toPage() {
             // Use the canonical HTTPS origin for WebView-relative article URLs.
-            return new Page(slug, first(title, slug), WIKI + slug, first(creator, ""), html);
+            return new Page(slug, first(title, slug), WikiDataSource.WIKI + slug,
+                    first(creator, ""), html);
         }
     }
 
@@ -427,10 +438,11 @@ final class WikiRepository {
         }
     }
 
-    private void saveArticle(String slug, Entry entry) throws IOException {
-        writeCache(articleFile(slug), writer -> {
+    private Page saveArticle(Entry entry) throws IOException {
+        WikiDataSource.checkInterrupted();
+        return writeCache(articleFile(entry.slug()), writer -> {
             writeFields(writer, entry);
-            return null;
+            return entry.toPage();
         });
     }
 

@@ -55,12 +55,13 @@ final class WikiDocument {
     final String page = origin + "/article";
     final URI referer;
     final byte[] html;
+    final boolean hasArticleWarning;
     private final String slug;
     private final Map<String, Resource> resources = new LinkedHashMap<>();
     private final Map<ResourceKey, String> resourcePaths = new LinkedHashMap<>();
     private final Map<String, Link> links = new LinkedHashMap<>();
 
-    WikiDocument(String slug, String pageUrl, String rawHtml) {
+    WikiDocument(String slug, String pageUrl, String rawHtml, int scrollY) {
         this.slug = slug == null ? "" : slug.toLowerCase(Locale.ROOT);
         URI parsedUrl = WikiAssetCache.resolve(null, pageUrl);
         referer = parsedUrl != null && WikiAssetCache.wikiHost(parsedUrl.getHost()) ? parsedUrl
@@ -79,6 +80,7 @@ final class WikiDocument {
             head.appendElement("link").attr("rel", "stylesheet").attr("href", register(theme, Kind.STYLE, 0));
         }
         head.appendElement("script").attr("src", origin + "/static/compat.js");
+        hasArticleWarning = adaptArticleWarning(source, scrollY);
         rewrite(source, referer, 0, false);
         moveHead(source, result);
         head.appendElement("link").attr("rel", "stylesheet").attr("href", origin + "/static/layout.css");
@@ -116,6 +118,39 @@ final class WikiDocument {
         html = bytes(result);
     }
 
+    private static boolean adaptArticleWarning(Document source, int scrollY) {
+        Element content = source.getElementById("page-content");
+        if (content == null) {
+            return false;
+        }
+        Element warning = content.selectFirst("ul.modal-wrapper > li.unfolded > #u-adult-warning");
+        Element modal = warning == null ? null : warning.closest("ul.modal-wrapper");
+        Element action = warning == null ? null
+                : warning.selectFirst(".foldable-list-container.choice > a[href^=\"javascript:\"]");
+        if (modal == null || modal.parent() != content || action == null) {
+            return false;
+        }
+
+        // The extracted article has no Wiki foldable-list script or modal chrome. Keep
+        // the notice visible and the article hidden until the reader chooses Continue.
+        warning.attr("data-scipnet-warning", "");
+        action.replaceWith(new Element("button").attr("type", "button")
+                .attr("data-scipnet-continue", "").text(action.text()));
+        modal.before(warning);
+        modal.remove();
+        Element gated = content.appendElement("div").attr("data-scipnet-gated", "")
+                .attr("data-scipnet-hidden", "");
+        if (scrollY > 0) {
+            gated.attr("data-scipnet-restore-y", Integer.toString(scrollY));
+        }
+        for (Node node : new ArrayList<>(content.childNodes())) {
+            if (node != warning && node != gated) {
+                gated.appendChild(node);
+            }
+        }
+        return true;
+    }
+
     synchronized Resource resource(String path) {
         return resources.get(path);
     }
@@ -144,15 +179,22 @@ final class WikiDocument {
                 return value;
             }
             URI remote = WikiAssetCache.resolve(base, value);
-            // Sigma's site-header backdrop obscures article text when the header is absent.
-            if (remote != null && "cdn.scpwiki.com".equals(remote.getHost())
-                    && "/theme/en/sigma/images/body_bg.svg".equals(remote.getPath())) {
+            if (isSiteHeaderBackdrop(remote)) {
                 return null;
             }
             Kind kind = imported ? Kind.STYLE : WikiAssetCache.looksLikeFont(remote) ? Kind.FONT : Kind.IMAGE;
             String local = register(remote, kind, depth + 1);
             return local == null || remote.getRawFragment() == null ? local : local + "#" + remote.getRawFragment();
         });
+    }
+
+    private static boolean isSiteHeaderBackdrop(URI url) {
+        // These are Wiki header decorations; the reader has no Wiki header.
+        return url != null && (
+                ("cdn.scpwiki.com".equals(url.getHost())
+                        && "/theme/en/sigma/images/body_bg.svg".equals(url.getPath()))
+                || ("scp-wiki.wdfiles.com".equals(url.getHost())
+                        && "/local--files/theme:classic/classic_body_bg.png".equals(url.getPath())));
     }
 
     byte[] rewriteEmbed(String html, URI base, int depth) {

@@ -11,36 +11,58 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
-/** Bounded, streaming HTTP access to the static SCP dataset. */
+/** Bounded, streaming HTTP access to the SCP Data API and canonical Wiki pages. */
 final class WikiDataSource implements AutoCloseable {
     record Validators(String etag, String lastModified) {
         static final Validators NONE = new Validators(null, null);
     }
 
     private static final String BASE = "https://scp-data.tedivm.com/data/scp/";
-    private static final long MAX_BYTES = 128L * 1024 * 1024;
-    private static final long MAX_NANOS = TimeUnit.SECONDS.toNanos(90);
+    static final String WIKI = "https://scp-wiki.wikidot.com/";
+    private static final Pattern WIKI_PAGE_SLUG =
+            Pattern.compile("[a-z0-9][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]*)?");
+    private static final long MAX_DATA_BYTES = 128L * 1024 * 1024;
+    private static final long MAX_WIKI_BYTES = 4L * 1024 * 1024;
 
     private final HttpURLConnection connection;
     private final boolean notModified;
     private final long deadline;
+    private final long maxBytes;
 
-    private WikiDataSource(HttpURLConnection connection, boolean notModified, long deadline) {
+    private WikiDataSource(HttpURLConnection connection, boolean notModified, long deadline,
+                           long maxBytes) {
         this.connection = connection;
         this.notModified = notModified;
         this.deadline = deadline;
+        this.maxBytes = maxBytes;
     }
 
     static WikiDataSource open(String path, Validators validators) throws IOException {
+        return open(BASE + path, validators, false);
+    }
+
+    static WikiDataSource openWikiPage(String slug) throws IOException {
+        // Only fetch single public Wiki page paths, never commands, user-supplied URLs or redirects.
+        if (slug == null || slug.length() > 200 || !WIKI_PAGE_SLUG.matcher(slug).matches()
+                || slug.startsWith("system:") || slug.startsWith("forum:") || slug.startsWith("random:")) {
+            throw new IOException("Invalid canonical Wiki page slug");
+        }
+        return open(WIKI + slug, Validators.NONE, true);
+    }
+
+    private static WikiDataSource open(String address, Validators validators, boolean wikiPage)
+            throws IOException {
         checkInterrupted();
-        HttpURLConnection connection = (HttpURLConnection) new URL(BASE + path).openConnection();
-        long deadline = System.nanoTime() + MAX_NANOS;
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        // The deadline is checked between reads; socket timeouts also bound stalled I/O.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(wikiPage ? 30 : 90);
         connection.setConnectTimeout(8_000);
         connection.setReadTimeout(12_000);
         connection.setInstanceFollowRedirects(false);
         connection.setUseCaches(false);
-        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("Accept", wikiPage ? "text/html" : "application/json");
         if (validators.etag() != null) {
             connection.setRequestProperty("If-None-Match", validators.etag());
         }
@@ -49,12 +71,21 @@ final class WikiDataSource implements AutoCloseable {
         }
         try {
             int status = connection.getResponseCode();
+            checkInterrupted();
             boolean notModified = status == HttpURLConnection.HTTP_NOT_MODIFIED
                     && (validators.etag() != null || validators.lastModified() != null);
             if (!notModified && status != HttpURLConnection.HTTP_OK) {
-                throw new IOException("SCP Data API returned HTTP " + status + " for " + path);
+                throw new IOException((wikiPage ? "SCP Wiki" : "SCP Data API")
+                        + " returned HTTP " + status + " for " + connection.getURL().getPath());
             }
-            return new WikiDataSource(connection, notModified, deadline);
+            if (wikiPage) {
+                String type = connection.getContentType();
+                if (type == null || !"text/html".equalsIgnoreCase(type.split(";", 2)[0].trim())) {
+                    throw new IOException("SCP Wiki did not return an HTML page");
+                }
+            }
+            return new WikiDataSource(connection, notModified, deadline,
+                    wikiPage ? MAX_WIKI_BYTES : MAX_DATA_BYTES);
         } catch (IOException e) {
             connection.disconnect();
             throw e;
@@ -63,7 +94,7 @@ final class WikiDataSource implements AutoCloseable {
 
     static void checkInterrupted() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) {
-            throw new InterruptedIOException("SCP dataset download was cancelled");
+            throw new InterruptedIOException("SCP download was cancelled");
         }
     }
 
@@ -77,9 +108,13 @@ final class WikiDataSource implements AutoCloseable {
     }
 
     JsonReader reader() throws IOException {
+        return new JsonReader(new InputStreamReader(body(), StandardCharsets.UTF_8));
+    }
+
+    InputStream body() throws IOException {
+        checkInterrupted();
         // Android's HttpURLConnection negotiates and decodes gzip automatically.
-        InputStream input = new BoundedInput(connection.getInputStream(), deadline);
-        return new JsonReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+        return new BoundedInput(connection.getInputStream(), deadline, maxBytes);
     }
 
     @Override
@@ -89,16 +124,18 @@ final class WikiDataSource implements AutoCloseable {
 
     private static final class BoundedInput extends FilterInputStream {
         private final long deadline;
+        private final long maxBytes;
         private long bytes;
 
-        BoundedInput(InputStream input, long deadline) {
+        BoundedInput(InputStream input, long deadline, long maxBytes) {
             super(input);
             this.deadline = deadline;
+            this.maxBytes = maxBytes;
         }
 
         @Override
         public int read() throws IOException {
-            checkInterrupted();
+            checkLimits(0);
             int value = super.read();
             checkLimits(value == -1 ? 0 : 1);
             return value;
@@ -106,7 +143,7 @@ final class WikiDataSource implements AutoCloseable {
 
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
-            checkInterrupted();
+            checkLimits(0);
             int count = super.read(buffer, offset, length);
             checkLimits(Math.max(0, count));
             return count;
@@ -115,11 +152,11 @@ final class WikiDataSource implements AutoCloseable {
         private void checkLimits(int count) throws IOException {
             checkInterrupted();
             bytes += count;
-            if (bytes > MAX_BYTES) {
-                throw new IOException("SCP dataset response is too large");
+            if (bytes > maxBytes) {
+                throw new IOException("SCP response is too large");
             }
             if (System.nanoTime() - deadline >= 0) {
-                throw new IOException("SCP dataset download timed out");
+                throw new IOException("SCP download timed out");
             }
         }
     }

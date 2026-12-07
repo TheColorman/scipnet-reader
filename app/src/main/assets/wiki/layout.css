@@ -23,6 +23,14 @@ html body #main-content {
 #page-content [data-scipnet-hidden] { display: none !important; }
 .scipnet-embed-note { display: block; margin: .4em 0; font-size: .9em; }
 
+/* Extracted Wiki content warnings are reader-local instead of full-page modals. */
+#page-content div[data-scipnet-warning] {
+    height: auto;
+    color: inherit;
+}
+#page-content [data-scipnet-warning] .content-descriptor :is(span, br) { display: none; }
+#page-content button[data-scipnet-continue] { font: inherit; margin: .5em 0; padding: .5em 1em; }
+
 @media (max-width: 32rem) {
     #page-content .scp-image-block:is(.block-left, .block-right) {
         float: none;
