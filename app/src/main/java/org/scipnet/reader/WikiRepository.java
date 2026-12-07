@@ -1,0 +1,463 @@
+package org.scipnet.reader;
+
+import android.content.Context;
+import android.util.JsonReader;
+import android.util.JsonToken;
+import android.util.JsonWriter;
+
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+
+/** Blocking access to the SCP Data API and the durable, app-private offline copy. */
+final class WikiRepository {
+    record Page(String slug, String title, String url, String creator, String html) {}
+
+    private static final String WIKI = "https://scp-wiki.wikidot.com/";
+    private static final List<String> FEATURED = List.of(
+            "scp-series", "scp-series-2", "scp-series-3", "scp-series-4", "scp-series-5",
+            "scp-series-6", "scp-series-7", "scp-series-8", "scp-series-9", "scp-series-10",
+            "top-rated-pages-this-month", "foundation-tales", "series-archive", "canon-hub",
+            "goi-formats");
+    private static final Pattern SLUG = Pattern.compile("[a-z0-9][a-z0-9_:-]{0,199}");
+    private static final Pattern RELATIVE_JSON =
+            Pattern.compile("(?:[a-zA-Z0-9][a-zA-Z0-9._-]*/)*[a-zA-Z0-9][a-zA-Z0-9._-]*\\.json");
+    private static final int MAX_HTML_CHARS = 4 * 1024 * 1024;
+    private static final long INDEX_AGE_MS = 24 * 60 * 60 * 1000L;
+    // Both activities may construct repositories pointing at the same files.
+    private static final Object HUB_WRITER = new Object();
+    private static final Map<String, Object> INDEX_WRITERS = Map.of(
+            "items", new Object(), "tales", new Object(), "goi", new Object());
+
+    private final Path directory;
+
+    WikiRepository(Context context) {
+        directory = context.getNoBackupFilesDir().toPath().resolve("wiki-v1");
+    }
+
+    List<Page> cachedHubs() throws IOException {
+        Map<String, Page> pages = readHubs(FEATURED::contains);
+        List<Page> result = new ArrayList<>();
+        for (String slug : FEATURED) {
+            Page page = pages.get(slug);
+            if (page != null) {
+                result.add(page);
+            }
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    List<Page> refreshHubs() throws IOException {
+        synchronized (HUB_WRITER) {
+            WikiDataSource.Validators validators;
+            try (JsonReader reader = openCache(hubFile())) {
+                reader.beginArray();
+                validators = new WikiDataSource.Validators(readString(reader), readString(reader));
+            } catch (IOException | IllegalStateException e) {
+                validators = WikiDataSource.Validators.NONE;
+            }
+            try (WikiDataSource download = WikiDataSource.open("hubs/index.json", validators)) {
+                if (!download.notModified()) {
+                    WikiDataSource.Validators updated = download.validators();
+                    try (JsonReader source = download.reader()) {
+                        writeCache(hubFile(), writer -> {
+                            writer.beginArray();
+                            writer.value(updated.etag());
+                            writer.value(updated.lastModified());
+                            writer.beginObject();
+                            int featured = 0;
+                            source.beginObject();
+                            while (source.hasNext()) {
+                                Entry entry = readEntry(source, source.nextName());
+                                if (entry != null && entry.html() != null) {
+                                    writeEntry(writer, entry.slug(), entry);
+                                    if (FEATURED.contains(entry.slug())) {
+                                        featured++;
+                                    }
+                                }
+                            }
+                            endDocument(source);
+                            if (featured == 0) {
+                                throw new IOException("The hub index contains no featured hubs");
+                            }
+                            writer.endObject();
+                            writer.endArray();
+                            return null;
+                        });
+                    }
+                }
+            } catch (IllegalStateException e) {
+                throw new IOException("Invalid hub index", e);
+            }
+            List<Page> hubs = cachedHubs();
+            if (hubs.isEmpty()) {
+                throw new IOException("No cached hubs are available");
+            }
+            return hubs;
+        }
+    }
+
+    /** Returns null for a slug that isn't available offline. */
+    Page cachedPage(String slug) throws IOException {
+        String normalized = normalizeSlug(slug);
+        if (normalized == null) {
+            return null;
+        }
+        try (JsonReader reader = openCache(articleFile(normalized))) {
+            Entry entry = readEntry(reader, normalized);
+            if (entry == null || entry.html() == null || !normalized.equals(entry.slug())) {
+                throw new IOException("Invalid cached article: " + normalized);
+            }
+            return entry.toPage();
+        } catch (NoSuchFileException e) {
+            return readHubs(normalized::equals).get(normalized);
+        } catch (IllegalStateException e) {
+            throw new IOException("Invalid cached article: " + normalized, e);
+        }
+    }
+
+    /** Uses a saved article if present; otherwise looks it up and saves its content. */
+    Page fetchPage(String slug) throws IOException {
+        String normalized = normalizeSlug(slug);
+        if (normalized == null) {
+            throw new IOException("Invalid page slug");
+        }
+        Page cached = tryCachedPage(normalized);
+        if (cached != null) {
+            return cached;
+        }
+        if (FEATURED.contains(normalized)) {
+            refreshHubs();
+            Page hub = cachedPage(normalized);
+            if (hub != null) {
+                return hub;
+            }
+            throw new IOException("Hub not found: " + normalized);
+        }
+
+        List<String> kinds = normalized.startsWith("scp-")
+                ? List.of("items", "tales", "goi") : List.of("tales", "goi", "items");
+        IOException indexFailure = null;
+        for (String kind : kinds) {
+            WikiDataSource.checkInterrupted();
+            Entry metadata;
+            try {
+                synchronized (INDEX_WRITERS.get(kind)) {
+                    WikiDataSource.checkInterrupted();
+                    metadata = findMetadata(kind, normalized);
+                }
+            } catch (IOException e) {
+                WikiDataSource.checkInterrupted();
+                if (indexFailure == null) {
+                    indexFailure = e;
+                } else {
+                    indexFailure.addSuppressed(e);
+                }
+                continue;
+            }
+            if (metadata != null) {
+                Entry article = metadata.html() != null ? metadata : fetchContent(kind, metadata);
+                saveArticle(article.slug(), article);
+                return article.toPage();
+            }
+        }
+
+        // Standalone links can target a hub not already in the offline snapshot.
+        try {
+            refreshHubs();
+            Page hub = cachedPage(normalized);
+            if (hub != null) {
+                return hub;
+            }
+        } catch (IOException e) {
+            if (indexFailure != null) {
+                e.addSuppressed(indexFailure);
+            }
+            throw new IOException("Couldn't look up page: " + normalized, e);
+        }
+        if (indexFailure != null) {
+            throw new IOException("Couldn't look up page: " + normalized, indexFailure);
+        }
+        throw new IOException("Page not found: " + normalized);
+    }
+
+    private Map<String, Page> readHubs(Predicate<String> wanted) throws IOException {
+        Map<String, Page> pages = new HashMap<>();
+        try (JsonReader reader = openCache(hubFile())) {
+            reader.beginArray();
+            reader.skipValue(); // ETag
+            reader.skipValue(); // Last-Modified
+            reader.beginObject();
+            while (reader.hasNext()) {
+                String key = reader.nextName();
+                if (!wanted.test(key)) {
+                    reader.skipValue();
+                    continue;
+                }
+                Entry entry = readEntry(reader, key);
+                if (entry != null && entry.html() != null) {
+                    pages.put(key, entry.toPage());
+                }
+            }
+            reader.endObject();
+            reader.endArray();
+        } catch (NoSuchFileException e) {
+            return Map.of();
+        } catch (IllegalStateException e) {
+            throw new IOException("Invalid cached hubs", e);
+        }
+        return pages;
+    }
+
+    private Entry findMetadata(String kind, String slug) throws IOException {
+        Path file = directory.resolve(kind + "-index.json");
+        Entry previous = null;
+        try (JsonReader reader = openCache(file)) {
+            reader.beginObject();
+            while (reader.hasNext()) {
+                Entry entry = readEntry(reader, reader.nextName());
+                if (entry != null && slug.equals(entry.slug())) {
+                    previous = entry;
+                    break;
+                }
+            }
+            if (System.currentTimeMillis() - Files.getLastModifiedTime(file).toMillis() < INDEX_AGE_MS) {
+                return previous;
+            }
+        } catch (IOException | IllegalStateException e) {
+            // Missing or damaged local maps are rebuilt from the data feed.
+        }
+
+        try (WikiDataSource download = WikiDataSource.open(
+                kind + "/index.json", WikiDataSource.Validators.NONE);
+                 JsonReader source = download.reader()) {
+            return writeCache(file, writer -> {
+                Entry match = null;
+                writer.beginObject();
+                source.beginObject();
+                while (source.hasNext()) {
+                    Entry entry = readEntry(source, source.nextName());
+                    if (entry == null || (entry.contentFile() == null && entry.html() == null)) {
+                        continue;
+                    }
+                    writeEntry(writer, entry.key(), entry);
+                    if (match == null && slug.equals(entry.slug())) {
+                        match = entry;
+                    }
+                }
+                endDocument(source);
+                writer.endObject();
+                return match;
+            });
+        } catch (IOException | IllegalStateException e) {
+            if (previous != null) {
+                return previous;
+            }
+            throw new IOException("Couldn't read the " + kind + " index", e);
+        }
+    }
+
+    private Entry fetchContent(String kind, Entry metadata) throws IOException {
+        try (WikiDataSource download = WikiDataSource.open(
+                kind + "/" + metadata.contentFile(), WikiDataSource.Validators.NONE);
+                 JsonReader reader = download.reader()) {
+            reader.beginObject();
+            while (reader.hasNext()) {
+                String key = reader.nextName();
+                if (!metadata.key().equals(normalizeSlug(key))) {
+                    reader.skipValue();
+                    continue;
+                }
+                Entry content = readEntry(reader, key);
+                if (content != null && content.html() != null) {
+                    return new Entry(metadata.key(), metadata.slug(),
+                            first(content.title(), metadata.title()),
+                            first(content.creator(), metadata.creator()), null, content.html());
+                }
+                break;
+            }
+        } catch (IllegalStateException e) {
+            throw new IOException("Invalid article data: " + metadata.slug(), e);
+        }
+        throw new IOException("No article content found for " + metadata.slug());
+    }
+
+    private record Entry(String key, String slug, String title, String creator,
+                         String contentFile, String html) {
+        Page toPage() {
+            // Use the canonical HTTPS origin for WebView-relative article URLs.
+            return new Page(slug, first(title, slug), WIKI + slug, first(creator, ""), html);
+        }
+    }
+
+    private static Entry readEntry(JsonReader reader, String rawKey) throws IOException {
+        String key = normalizeSlug(rawKey);
+        if (key == null || reader.peek() != JsonToken.BEGIN_OBJECT) {
+            reader.skipValue();
+            return null;
+        }
+        String link = null;
+        String url = null;
+        String title = null;
+        String creator = null;
+        String createdBy = null;
+        String contentFile = null;
+        String html = null;
+        reader.beginObject();
+        while (reader.hasNext()) {
+            switch (reader.nextName()) {
+                case "link" -> link = readString(reader);
+                case "url" -> url = readString(reader);
+                case "title" -> title = readString(reader);
+                case "creator" -> creator = readString(reader);
+                case "created_by" -> createdBy = readString(reader);
+                case "content_file" -> contentFile = readString(reader);
+                case "raw_content" -> html = readString(reader);
+                default -> reader.skipValue();
+            }
+        }
+        reader.endObject();
+        String urlSlug = slugFromUrl(url);
+        String slug = first(normalizeSlug(link), first(urlSlug, key));
+        if (contentFile != null
+                && (contentFile.length() > 200 || !RELATIVE_JSON.matcher(contentFile).matches())) {
+            contentFile = null;
+        }
+        if (html != null && (html.isEmpty() || html.length() > MAX_HTML_CHARS)) {
+            html = null;
+        }
+        return new Entry(key, slug, title, first(creator, createdBy), contentFile, html);
+    }
+
+    private static String slugFromUrl(String url) {
+        if (url == null || url.length() > 1000) {
+            return null;
+        }
+        try {
+            URI uri = new URI(url);
+            if ((!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme()))
+                    || (!"scp-wiki.wikidot.com".equalsIgnoreCase(uri.getHost())
+                    && !"www.scp-wiki.net".equalsIgnoreCase(uri.getHost()))) {
+                return null;
+            }
+            String path = uri.getPath();
+            return path != null && path.startsWith("/") ? normalizeSlug(path.substring(1)) : null;
+        } catch (URISyntaxException e) {
+            return null;
+        }
+    }
+
+    private static String normalizeSlug(String raw) {
+        if (raw == null || raw.length() > 200) {
+            return null;
+        }
+        String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        return SLUG.matcher(normalized).matches() ? normalized : null;
+    }
+
+    private static String first(String value, String fallback) {
+        return value == null || value.trim().isEmpty() ? fallback : value;
+    }
+
+    private static String readString(JsonReader reader) throws IOException {
+        if (reader.peek() == JsonToken.STRING) {
+            return reader.nextString();
+        }
+        reader.skipValue();
+        return null;
+    }
+
+    private static void endDocument(JsonReader reader) throws IOException {
+        reader.endObject();
+        if (reader.peek() != JsonToken.END_DOCUMENT) {
+            throw new IOException("Unexpected trailing JSON data");
+        }
+    }
+
+    private static void writeEntry(JsonWriter writer, String key, Entry entry) throws IOException {
+        writer.name(key);
+        writeFields(writer, entry);
+    }
+
+    private static void writeFields(JsonWriter writer, Entry entry) throws IOException {
+        writer.beginObject();
+        writer.name("link").value(entry.slug());
+        writeString(writer, "title", entry.title());
+        writeString(writer, "creator", entry.creator());
+        writeString(writer, "content_file", entry.contentFile());
+        writeString(writer, "raw_content", entry.html());
+        writer.endObject();
+    }
+
+    private static void writeString(JsonWriter writer, String field, String value) throws IOException {
+        if (value != null) {
+            writer.name(field).value(value);
+        }
+    }
+
+    private Path hubFile() {
+        return directory.resolve("hubs.json");
+    }
+
+    private Path articleFile(String slug) {
+        return directory.resolve("articles").resolve(slug + ".json");
+    }
+
+    private Page tryCachedPage(String slug) {
+        try {
+            return cachedPage(slug);
+        } catch (IOException e) {
+            // A failed cache read doesn't prevent recovering the page from the live feed.
+            return null;
+        }
+    }
+
+    private void saveArticle(String slug, Entry entry) throws IOException {
+        writeCache(articleFile(slug), writer -> {
+            writeFields(writer, entry);
+            return null;
+        });
+    }
+
+    private static JsonReader openCache(Path file) throws IOException {
+        return new JsonReader(Files.newBufferedReader(file, StandardCharsets.UTF_8));
+    }
+
+    private interface CacheWriter<T> {
+        T write(JsonWriter writer) throws IOException;
+    }
+
+    private static <T> T writeCache(Path file, CacheWriter<T> action) throws IOException {
+        Files.createDirectories(file.getParent());
+        Path staging = Files.createTempFile(file.getParent(), file.getFileName() + ".", ".new");
+        try {
+            T result;
+            try (FileOutputStream stream = new FileOutputStream(staging.toFile());
+                    JsonWriter writer = new JsonWriter(
+                            new OutputStreamWriter(stream, StandardCharsets.UTF_8))) {
+                result = action.write(writer);
+                writer.flush();
+                stream.getFD().sync();
+            }
+            Files.move(staging, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return result;
+        } finally {
+            Files.deleteIfExists(staging);
+        }
+    }
+}
