@@ -13,6 +13,7 @@
         android:navigationContentDescription="@string/back_to_archive"
         android:navigationIcon="@drawable/ic_back"
         android:title="@string/app_name"
+        android:titleTextAppearance="@style/ReaderToolbarTitle"
         android:titleTextColor="@color/text_primary" />
 
     <ScrollView

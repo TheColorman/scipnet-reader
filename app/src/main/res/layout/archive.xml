@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/screen"
+    android:id="@+id/home_page"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:clipToPadding="false">
@@ -10,7 +10,7 @@
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:paddingHorizontal="24dp"
-        android:paddingVertical="32dp">
+        android:paddingVertical="24dp">
 
         <TextView
             style="@style/ArchiveLabel"
@@ -33,22 +33,32 @@
             android:layout_marginTop="12dp"
             android:text="@string/archive_intro" />
 
-        <TextView
-            android:id="@+id/catalog_status"
-            style="@style/ArchiveSecondary"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:accessibilityLiveRegion="polite"
-            android:text="@string/catalog_refreshing" />
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/refresh_catalog"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/catalog_refresh"
-            android:textColor="@color/accent" />
+            <TextView
+                android:id="@+id/catalog_status"
+                style="@style/ArchiveSecondary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/catalog_refreshing"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/refresh_catalog"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="@string/catalog_refresh"
+                android:textAllCaps="false" />
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/catalog"

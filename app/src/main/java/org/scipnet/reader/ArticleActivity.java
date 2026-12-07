@@ -13,6 +13,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.webkit.WebView;
+import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.Toolbar;
@@ -42,9 +43,6 @@ public final class ArticleActivity extends Activity {
     private WebView webView;
     private Toolbar toolbar;
     private TextView demoBody;
-    private MenuItem smaller;
-    private MenuItem larger;
-    private MenuItem reset;
     private MenuItem credits;
     private String slug;
     private String fragment;
@@ -159,12 +157,13 @@ public final class ArticleActivity extends Activity {
         toolbar.setTitle(title);
         toolbar.setNavigationOnClickListener(view -> finish());
         Menu menu = toolbar.getMenu();
-        smaller = menu.add(R.string.text_smaller);
-        smaller.setOnMenuItemClickListener(item -> changeTextSize(textSize - SIZE_STEP));
-        larger = menu.add(R.string.text_larger);
-        larger.setOnMenuItemClickListener(item -> changeTextSize(textSize + SIZE_STEP));
-        reset = menu.add(R.string.text_reset);
-        reset.setOnMenuItemClickListener(item -> changeTextSize(DEFAULT_SIZE));
+        MenuItem size = menu.add(R.string.text_size);
+        size.setIcon(R.drawable.ic_text_size);
+        size.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        size.setOnMenuItemClickListener(item -> {
+            showTextSizeControls();
+            return true;
+        });
         if (slug != null) {
             menu.add(R.string.open_source).setOnMenuItemClickListener(item -> {
                 openBrowser(sourceLink());
@@ -179,11 +178,44 @@ public final class ArticleActivity extends Activity {
         }
     }
 
-    private boolean changeTextSize(int requested) {
+    private void showTextSizeControls() {
+        View controls = getLayoutInflater().inflate(R.layout.text_size_controls, null);
+        Button minus = controls.findViewById(R.id.text_size_minus);
+        Button plus = controls.findViewById(R.id.text_size_plus);
+        TextView current = controls.findViewById(R.id.text_size_current);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.text_size)
+                .setView(controls)
+                .setNeutralButton(R.string.text_reset, null)
+                .setPositiveButton(R.string.text_size_done, null)
+                .create();
+        dialog.show();
+        Button reset = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        Runnable showCurrent = () -> {
+            current.setText(getString(R.string.text_size_percent, textSize));
+            minus.setEnabled(textSize > MIN_SIZE);
+            plus.setEnabled(textSize < MAX_SIZE);
+            reset.setEnabled(textSize != DEFAULT_SIZE);
+        };
+        minus.setOnClickListener(view -> {
+            changeTextSize(textSize - SIZE_STEP);
+            showCurrent.run();
+        });
+        plus.setOnClickListener(view -> {
+            changeTextSize(textSize + SIZE_STEP);
+            showCurrent.run();
+        });
+        reset.setOnClickListener(view -> {
+            changeTextSize(DEFAULT_SIZE);
+            showCurrent.run();
+        });
+        showCurrent.run();
+    }
+
+    private void changeTextSize(int requested) {
         textSize = Math.max(MIN_SIZE, Math.min(MAX_SIZE, requested));
         getSharedPreferences("reader", MODE_PRIVATE).edit().putInt(TEXT_SIZE, textSize).apply();
         applyTextSize();
-        return true;
     }
 
     private void applyTextSize() {
@@ -193,11 +225,6 @@ public final class ArticleActivity extends Activity {
         }
         if (demoBody != null) {
             demoBody.setTextSize(18f * textSize / DEFAULT_SIZE);
-        }
-        if (smaller != null) {
-            smaller.setEnabled(textSize > MIN_SIZE);
-            larger.setEnabled(textSize < MAX_SIZE);
-            reset.setEnabled(textSize != DEFAULT_SIZE);
         }
     }
 

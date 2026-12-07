@@ -12,6 +12,7 @@
         android:background="@color/surface"
         android:navigationContentDescription="@string/back_to_archive"
         android:navigationIcon="@drawable/ic_back"
+        android:titleTextAppearance="@style/ReaderToolbarTitle"
         android:titleTextColor="@color/text_primary" />
 
     <FrameLayout

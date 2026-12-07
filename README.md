@@ -45,14 +45,18 @@ The output is `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Browse and read
 
-- On launch, the app shows the saved catalog and refreshes it when connected.
-  Series, Top Rated, Tales, and other hubs come from the API's daily snapshots.
+- Home shows the saved catalog and refreshes it when connected.
+  The numbered series, Lost SCP Series, Top Rated, Tales, and other hubs come
+  from the API's daily snapshots.
   The two original demo entries are always available, even on a fresh offline install.
+  Search, Downloads, and Profile are placeholders for now.
 - Opening an uncached article may take a moment: the API publishes article
-  bodies in batches, not as individual requests. Previously opened pages and
-  their downloaded assets are available offline.
-- The reader menu has smaller, larger, and reset text sizes. Tap a supported
-  image to open it full-screen with pinch or double-tap zoom and drag to pan.
+  bodies in batches, not as individual requests. When the API has no entry,
+  the reader tries the original Wiki page. Previously opened pages and their
+  downloaded assets are available offline.
+- The reader's **Text size** controls use **−**, **+**, and **Reset**. Tap a
+  supported image to open it full-screen with pinch or double-tap zoom and
+  drag to pan.
 - The reader preserves the page's styles and fonts where available. Use
   **Open on SCP Wiki** for pages or interactions the snapshot cannot reproduce,
   and **Source and credits** for the author, original link, and license.
@@ -60,3 +64,5 @@ The output is `app/build/outputs/apk/debug/app-debug.apk`.
 Article text is attributed to the SCP Wiki and its authors under
 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) unless otherwise
 stated. Individual assets may have separate terms on the source page.
+The app interface uses Inter, bundled under the
+[SIL Open Font License](app/src/main/assets/licenses/inter-ofl.txt).
