@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="image_viewer_title">Image</string>
+    <string name="image_viewer_close">Close image</string>
+    <string name="image_viewer_loading">Loading image</string>
+    <string name="image_viewer_error">This image could not be opened.</string>
+    <string name="image_viewer_zoom_in">Zoom in</string>
+    <string name="image_viewer_fit">Fit image to screen</string>
+</resources>
