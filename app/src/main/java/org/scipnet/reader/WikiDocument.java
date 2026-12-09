@@ -7,12 +7,9 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
 
-import java.io.UnsupportedEncodingException;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,7 +28,6 @@ final class WikiDocument {
     record Link(Action action, String destination, URI referer, String fragment) {}
     record Resource(Kind kind, URI url, int depth) {}
     private record ResourceKey(Kind kind, URI url) {}
-    private record Theme(int priority, URI url) {}
 
     private static final String BASE_STYLE =
             "https://d3g0gp89917ko0.cloudfront.net/v--1e049c54eb7c/common--theme/base/css/style.css";
@@ -74,10 +70,12 @@ final class WikiDocument {
         Set<URI> themes = new LinkedHashSet<>();
         themes.add(URI.create(BASE_STYLE));
         themes.add(URI.create(SIGMA_STYLE));
-        collectThemes(source).stream().sorted(Comparator.comparingInt(Theme::priority))
-                .forEach(theme -> themes.add(theme.url()));
+        themes.addAll(WikiThemes.collect(source, referer));
         for (URI theme : themes) {
-            head.appendElement("link").attr("rel", "stylesheet").attr("href", register(theme, Kind.STYLE, 0));
+            String href = register(theme, Kind.STYLE, 0);
+            if (href != null) {
+                head.appendElement("link").attr("rel", "stylesheet").attr("href", href);
+            }
         }
         head.appendElement("script").attr("src", origin + "/static/compat.js");
         hasArticleWarning = adaptArticleWarning(source, scrollY);
@@ -354,55 +352,6 @@ final class WikiDocument {
         String candidate = path.substring(1).toLowerCase(Locale.ROOT);
         return SLUG.matcher(candidate).matches() && !candidate.startsWith("system:")
                 && !candidate.startsWith("forum:") && !candidate.startsWith("random:") ? candidate : null;
-    }
-
-    private List<Theme> collectThemes(Document source) {
-        List<Theme> themes = new ArrayList<>();
-        for (Element frame : source.select("iframe[src]")) {
-            URI url = WikiAssetCache.resolve(referer, frame.attr("src").replace("{", "%7B").replace("}", "%7D"));
-            if (url == null || !"interwiki.scpwiki.com".equalsIgnoreCase(url.getHost())
-                    || !"/styleFrame.html".equals(url.getPath())) {
-                continue;
-            }
-            frame.remove();
-            Map<String, String> params = parameters(url.getRawQuery());
-            int priority = 0;
-            try {
-                priority = Integer.parseInt(params.get("priority"));
-            } catch (NumberFormatException ignored) {
-                // The default theme priority is 0.
-            }
-            for (String field : List.of("theme", "css")) {
-                String value = params.getOrDefault(field, "");
-                if (!value.startsWith("/") && !value.startsWith("https://") && !value.startsWith("http://")) {
-                    continue;
-                }
-                URI css = WikiAssetCache.approved(WikiAssetCache.resolve(referer, value), Kind.STYLE);
-                if (css != null) {
-                    themes.add(new Theme(priority, css));
-                }
-            }
-        }
-        return themes;
-    }
-
-    private static Map<String, String> parameters(String query) {
-        Map<String, String> result = new LinkedHashMap<>();
-        if (query != null) {
-            for (String part : query.split("&")) {
-                int equals = part.indexOf('=');
-                if (equals > 0) {
-                    try {
-                        result.put(part.substring(0, equals), URLDecoder.decode(part.substring(equals + 1), "UTF-8"));
-                    } catch (IllegalArgumentException ignored) {
-                        // Malformed parameter.
-                    } catch (UnsupportedEncodingException impossible) {
-                        throw new AssertionError(impossible);
-                    }
-                }
-            }
-        }
-        return result;
     }
 
     private boolean resourceAttr(Element element, String attribute, URI base, Kind kind, int depth) {
