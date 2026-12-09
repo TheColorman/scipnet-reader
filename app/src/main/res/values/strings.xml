@@ -5,6 +5,16 @@
     <string name="nav_search">Search</string>
     <string name="nav_downloads">Downloads</string>
     <string name="nav_profile">Profile</string>
+    <string name="history_title">History</string>
+    <string name="back_to_profile">Back to Profile</string>
+    <string name="history_loading">Loading history…</string>
+    <string name="history_empty">No articles in your history yet.</string>
+    <string name="history_unavailable">Reading history is unavailable.</string>
+    <string name="history_reading">Reading</string>
+    <string name="history_read">Read</string>
+    <string name="mark_as_read">Mark as read</string>
+    <string name="marked_as_read">Marked as read</string>
+    <string name="mark_as_read_failed">Could not mark this article as read.</string>
     <string name="archive_label">SCP WIKI ARCHIVE</string>
     <string name="archive_intro">Browse the SCP Wiki. Pages you open are saved for offline reading.</string>
     <string name="catalog_refresh">Refresh</string>

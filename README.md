@@ -3,9 +3,9 @@
 An offline-capable Android reader for the SCP Wiki, using the
 [SCP Data API](https://scp-data.tedivm.com/).
 
-## Run the demo on Linux
+## Run on Linux
 
-The demo targets `x86_64-linux` and requires Nix with `nix-command` and
+The emulator launcher targets `x86_64-linux` and requires Nix with `nix-command` and
 `flakes` enabled. For the graphical emulator, use a desktop session with access
 to `/dev/kvm`. The flake builds the SDK with Google's
 [Android SDK license](https://developer.android.com/studio/terms) accepted. The
@@ -21,7 +21,7 @@ This is also available as `nix run .#demo`. It builds the debug APK from your
 current checkout, creates or reuses the `scipnet-api35` virtual device, and
 installs and opens the app there. It does not install to a connected phone.
 Close the emulator window or press Ctrl+C to stop an emulator started by the
-demo. An already-running emulator stays open.
+launcher. An already-running emulator stays open.
 
 ### Emulator and build commands
 
@@ -48,11 +48,14 @@ The output is `app/build/outputs/apk/debug/app-debug.apk`.
 - Home shows the saved catalog and refreshes it when connected.
   The numbered series, Lost SCP Series, Top Rated, Tales, and other hubs come
   from the API's daily snapshots.
-  Search, Downloads, and Profile are placeholders for now.
+  Search and Downloads are placeholders for now.
 - Opening an uncached article may take a moment: the API publishes article
   bodies in batches, not as individual requests. When the API has no entry,
   the reader tries the original Wiki page. Previously opened pages and their
   downloaded assets are available offline.
+- **Profile → History** shows articles opened on this device. Articles are marked
+  **Reading** when opened and **Read** when you reach the end. You can also use
+  **Mark as read** from the reader menu.
 - The reader's **Text size** controls use **−**, **+**, and **Reset**. Tap a
   supported image to open it full-screen with pinch or double-tap zoom and
   drag to pan.

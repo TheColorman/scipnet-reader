@@ -22,11 +22,13 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 
 import static org.scipnet.reader.WikiAssetCache.Kind;
 
 final class WikiRenderer {
     record Image(File file, String mime) {}
+    enum ReadingPosition { HIDDEN, READING, END }
 
     interface Navigation {
         void openArticle(String slug, String fragment);
@@ -45,6 +47,21 @@ final class WikiRenderer {
             "/static/fallback.css", "text/css",
             "/static/layout.css", "text/css",
             "/static/compat.js", "text/javascript");
+    // Measure the article itself, not the artificial Wiki shell or the warning screen.
+    // Use the visual viewport so a pinched-in reader has to see the actual bottom.
+    private static final String READING_POSITION = """
+            (() => {
+                if (document.readyState !== 'complete') return 0;
+                const content = document.getElementById('page-content');
+                const article = content?.querySelector(':scope > [data-scipnet-gated]') ?? content;
+                if (!article || article.hasAttribute('data-scipnet-hidden')) return 0;
+                const box = article.getBoundingClientRect();
+                if (!box.height || getComputedStyle(article).visibility !== 'visible') return 0;
+                const viewport = window.visualViewport;
+                const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+                return bottom > 0 && box.bottom <= bottom + 2 ? 2 : 1;
+            })()
+            """;
 
     private final Context context;
     private final WikiAssetCache cache;
@@ -55,6 +72,7 @@ final class WikiRenderer {
     private Future<?> pending;
     private long generation;
     private int restoreScrollY;
+    private Consumer<Boolean> onArticleReady;
     private boolean closed;
 
     @SuppressWarnings("deprecation")  // Keep the legacy file-origin settings explicitly disabled.
@@ -82,7 +100,7 @@ final class WikiRenderer {
         view.setWebViewClient(new Client());
     }
 
-    void show(String slug, String pageUrl, String rawHtml, String fragment, int scrollY) {
+    void show(String slug, String pageUrl, String rawHtml, String fragment, int scrollY, Consumer<Boolean> ready) {
         if (closed) {
             return;
         }
@@ -92,24 +110,39 @@ final class WikiRenderer {
         }
         pending = builder.submit(() -> {
             WikiDocument prepared;
+            boolean formatted = true;
             try {
                 prepared = new WikiDocument(slug, pageUrl, rawHtml, scrollY);
             } catch (RuntimeException malformed) {
                 prepared = new WikiDocument(slug, pageUrl,
                         "<p>This article could not be formatted in the reader.</p>", 0);
+                formatted = false;
             }
             WikiDocument document = prepared;
+            Consumer<Boolean> notifyReady = formatted ? ready : null;
             if (!Thread.currentThread().isInterrupted()) {
                 view.post(() -> {
                     if (!closed && requested == generation) {
                         view.stopLoading();
                         page = document;
+                        onArticleReady = notifyReady;
                         restoreScrollY = document.hasArticleWarning ? 0 : scrollY;
                         boolean followFragment = fragment != null
                                 && (scrollY < 0 || (scrollY == 0 && document.hasArticleWarning));
                         view.loadUrl(followFragment ? document.page + "#" + fragment : document.page);
                     }
                 });
+            }
+        });
+    }
+
+    void checkReadingPosition(Consumer<ReadingPosition> callback) {
+        // Query the current document only. No native interface is exposed to Wiki scripts.
+        long requested = generation;
+        view.evaluateJavascript(READING_POSITION, result -> {
+            if (!closed && requested == generation) {
+                callback.accept("2".equals(result) ? ReadingPosition.END
+                        : "1".equals(result) ? ReadingPosition.READING : ReadingPosition.HIDDEN);
             }
         });
     }
@@ -147,16 +180,26 @@ final class WikiRenderer {
         @Override
         public void onPageFinished(WebView webView, String url) {
             WikiDocument document = page;
-            if (document == null || !document.page.equals(url) || restoreScrollY <= 0) {
+            if (document == null || !(document.page.equals(url) || url.startsWith(document.page + "#"))) {
                 return;
             }
             int scrollY = restoreScrollY;
             restoreScrollY = 0;
+            Consumer<Boolean> ready = onArticleReady;
+            onArticleReady = null;
+            if (scrollY <= 0 && ready == null) {
+                return;
+            }
             webView.postVisualStateCallback(generation, new WebView.VisualStateCallback() {
                 @Override
                 public void onComplete(long requested) {
                     if (!closed && requested == generation) {
-                        webView.scrollTo(0, scrollY);
+                        if (scrollY > 0) {
+                            webView.scrollTo(0, scrollY);
+                        }
+                        if (ready != null) {
+                            ready.accept(document.hasArticleWarning);
+                        }
                     }
                 }
             });

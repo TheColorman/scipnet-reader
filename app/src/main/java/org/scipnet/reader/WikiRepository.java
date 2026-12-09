@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 
 /** Blocking access to Wiki articles and the durable, app-private offline copy. */
 final class WikiRepository {
-    record Page(String slug, String title, String url, String creator, String html) {}
+    record Page(String slug, String title, String url, String creator, String html, boolean hub) {}
 
     private static final List<String> FEATURED = List.of(
             "scp-series", "scp-series-2", "scp-series-3", "scp-series-4", "scp-series-5",
@@ -122,7 +122,7 @@ final class WikiRepository {
             if (entry == null || entry.html() == null || !normalized.equals(entry.slug())) {
                 throw new IOException("Invalid cached article: " + normalized);
             }
-            return entry.toPage();
+            return entry.toPage(FEATURED.contains(normalized));
         } catch (NoSuchFileException e) {
             return readHubs(normalized::equals).get(normalized);
         } catch (IllegalStateException e) {
@@ -221,7 +221,7 @@ final class WikiRepository {
                 }
                 Entry entry = readEntry(reader, key);
                 if (entry != null && entry.html() != null) {
-                    pages.put(key, entry.toPage());
+                    pages.put(key, entry.toPage(true));
                 }
             }
             reader.endObject();
@@ -309,10 +309,10 @@ final class WikiRepository {
 
     private record Entry(String key, String slug, String title, String creator,
                          String contentFile, String html) {
-        Page toPage() {
+        Page toPage(boolean hub) {
             // Use the canonical HTTPS origin for WebView-relative article URLs.
             return new Page(slug, first(title, slug), WikiDataSource.WIKI + slug,
-                    first(creator, ""), html);
+                    first(creator, ""), html, hub);
         }
     }
 
@@ -442,7 +442,7 @@ final class WikiRepository {
         WikiDataSource.checkInterrupted();
         return writeCache(articleFile(entry.slug()), writer -> {
             writeFields(writer, entry);
-            return entry.toPage();
+            return entry.toPage(FEATURED.contains(entry.slug()));
         });
     }
 

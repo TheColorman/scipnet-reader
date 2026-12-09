@@ -1,6 +1,7 @@
 package org.scipnet.reader;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.Build;
@@ -60,6 +61,9 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.main);
         ScreenInsets.applyTo(findViewById(R.id.screen));
+        TextView history = findViewById(R.id.history_button);
+        history.setText(R.string.history_title);
+        history.setOnClickListener(view -> startActivity(new Intent(this, HistoryActivity.class)));
         navigation = findViewById(R.id.bottom_navigation);
         navigation.setOnCheckedChangeListener((group, destination) -> showDestination(destination));
         navigation.check(savedInstanceState == null ? R.id.nav_home
@@ -131,6 +135,7 @@ public final class MainActivity extends Activity {
         TextView destination = findViewById(R.id.destination_title);
         destination.setText(title);
         destination.setVisibility(home ? View.GONE : View.VISIBLE);
+        findViewById(R.id.history_button).setVisibility(id == R.id.nav_profile ? View.VISIBLE : View.GONE);
         setTitle(title);
         if (Build.VERSION.SDK_INT >= 33) {
             if (home && homeOnBack != null) {

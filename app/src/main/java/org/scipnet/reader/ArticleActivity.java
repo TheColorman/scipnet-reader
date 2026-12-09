@@ -28,26 +28,41 @@ public final class ArticleActivity extends Activity {
     private static final String EXTRA_TITLE = "org.scipnet.reader.TITLE";
     private static final String EXTRA_FRAGMENT = "org.scipnet.reader.FRAGMENT";
     private static final String SCROLL_Y = "reader_scroll_y";
+    private static final String OPENED_AT = "opened_at";
     private static final String TEXT_SIZE = "text_size";
     private static final int DEFAULT_SIZE = 100;
     private static final int MIN_SIZE = 60;
     private static final int MAX_SIZE = 220;
     private static final int SIZE_STEP = 15;
+    private static final long PROGRESS_INTERVAL_MS = 400;
+    private static final long EXIT_PROGRESS_TIMEOUT_MS = 150;
     private static final String LICENSE_URL = "https://creativecommons.org/licenses/by-sa/3.0/";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Runnable checkProgress = this::checkReadingProgress;
+    private final Runnable finishReader = this::finishReader;
     private WikiRepository repository;
     private WikiRepository.Page page;
     private WikiRenderer renderer;
     private WebView webView;
     private Toolbar toolbar;
     private MenuItem credits;
+    private MenuItem markAsRead;
     private String slug;
     private String fragment;
     private String sourceUrl;
     private int textSize;
     private int restoredScrollY;
+    private long openedAt;
     private boolean loadingImage;
+    private boolean resumed;
+    private boolean articleReady;
+    private boolean articleVisible;
+    private boolean checkingProgress;
+    private boolean visitQueued;
+    private boolean completionQueued;
+    private boolean read;
+    private boolean checkingBeforeExit;
 
     static Intent intent(Context context, String slug, String title) {
         return new Intent(context, ArticleActivity.class)
@@ -60,6 +75,7 @@ public final class ArticleActivity extends Activity {
         super.onCreate(savedInstanceState);
         textSize = getSharedPreferences("reader", MODE_PRIVATE).getInt(TEXT_SIZE, DEFAULT_SIZE);
         restoredScrollY = savedInstanceState == null ? -1 : savedInstanceState.getInt(SCROLL_Y, -1);
+        openedAt = savedInstanceState == null ? System.currentTimeMillis() : savedInstanceState.getLong(OPENED_AT);
         slug = getIntent().getStringExtra(EXTRA_SLUG);
         fragment = getIntent().getStringExtra(EXTRA_FRAGMENT);
         if (!isPageSlug(slug)) {
@@ -72,6 +88,14 @@ public final class ArticleActivity extends Activity {
         repository = new WikiRepository(this);
         setContentView(R.layout.wiki_reader);
         webView = findViewById(R.id.wiki_page);
+        webView.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (trackProgress() && articleVisible && y > oldY && !view.canScrollVertically(1)) {
+                // Queue completion before the reader can leave, even between DOM checks.
+                saveReadingHistory(true, false);
+            } else if (y != oldY) {
+                scheduleProgressCheck(0);
+            }
+        });
         String title = getIntent().getStringExtra(EXTRA_TITLE);
         setupToolbar(title == null || title.trim().isEmpty() ? slug : title);
         renderer = new WikiRenderer(this, webView, new WikiRenderer.Navigation() {
@@ -101,22 +125,64 @@ public final class ArticleActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         textSize = getSharedPreferences("reader", MODE_PRIVATE).getInt(TEXT_SIZE, DEFAULT_SIZE);
         applyTextSize();
+        scheduleProgressCheck(0);
+    }
+
+    @Override
+    protected void onPause() {
+        if (trackProgress()) {
+            renderer.checkReadingPosition(this::recordPosition);
+        }
+        resumed = false;
+        if (webView != null) {
+            webView.removeCallbacks(checkProgress);
+        }
+        super.onPause();
     }
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putLong(OPENED_AT, openedAt);
         if (webView != null) {
             state.putInt(SCROLL_Y, page == null ? restoredScrollY : webView.getScrollY());
         }
     }
 
     @Override
+    public void finish() {
+        if (checkingBeforeExit) {
+            return;
+        }
+        if (!trackProgress()) {
+            super.finish();
+            return;
+        }
+        // The article can end above the WebView's bottom padding. Sample once more
+        // before closing, without waiting indefinitely for an unresponsive page.
+        checkingBeforeExit = true;
+        webView.postDelayed(finishReader, EXIT_PROGRESS_TIMEOUT_MS);
+        renderer.checkReadingPosition(position -> {
+            if (!isFinishing() && !isDestroyed()) {
+                recordPosition(position);
+                finishReader();
+            }
+        });
+    }
+
+    private void finishReader() {
+        webView.removeCallbacks(finishReader);
+        super.finish();
+    }
+
+    @Override
     protected void onDestroy() {
         worker.shutdownNow();
         if (renderer != null) {
+            webView.removeCallbacks(finishReader);
             renderer.close();
         }
         super.onDestroy();
@@ -143,6 +209,11 @@ public final class ArticleActivity extends Activity {
         credits.setEnabled(false);
         credits.setOnMenuItemClickListener(item -> {
             showCredits();
+            return true;
+        });
+        markAsRead = menu.add(R.string.mark_as_read).setVisible(false);
+        markAsRead.setOnMenuItemClickListener(item -> {
+            saveReadingHistory(true, true);
             return true;
         });
     }
@@ -239,9 +310,87 @@ public final class ArticleActivity extends Activity {
         setTitle(loaded.title());
         credits.setEnabled(true);
         applyTextSize();
-        renderer.show(loaded.slug(), sourceUrl, loaded.html(), fragment, restoredScrollY);
+        renderer.show(loaded.slug(), sourceUrl, loaded.html(), fragment, restoredScrollY,
+                loaded.hub() ? null : warning -> {
+                    articleReady = true;
+                    articleVisible = !warning;
+                    if (resumed && articleVisible) {
+                        saveReadingHistory(false, false);
+                    }
+                    scheduleProgressCheck(0);
+                });
         findViewById(R.id.reader_status).setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
+    }
+
+    private boolean trackProgress() {
+        return resumed && canRecordProgress();
+    }
+
+    private boolean canRecordProgress() {
+        return articleReady && !read && !completionQueued && !isFinishing() && !isDestroyed();
+    }
+
+    private void scheduleProgressCheck(long delay) {
+        if (trackProgress() && !checkingProgress) {
+            webView.removeCallbacks(checkProgress);
+            webView.postDelayed(checkProgress, delay);
+        }
+    }
+
+    private void checkReadingProgress() {
+        if (!trackProgress()) {
+            return;
+        }
+        checkingProgress = true;
+        // A visible-only check also notices gated articles being revealed and late layout changes.
+        renderer.checkReadingPosition(position -> {
+            checkingProgress = false;
+            recordPosition(position);
+            scheduleProgressCheck(PROGRESS_INTERVAL_MS);
+        });
+    }
+
+    private void recordPosition(WikiRenderer.ReadingPosition position) {
+        if (position != WikiRenderer.ReadingPosition.HIDDEN) {
+            articleVisible = true;
+            saveReadingHistory(position == WikiRenderer.ReadingPosition.END, false);
+        }
+    }
+
+    private void saveReadingHistory(boolean completed, boolean manual) {
+        if (!canRecordProgress() || !articleVisible || (!completed && visitQueued)) {
+            return;
+        }
+        if (completed) {
+            completionQueued = true;
+        } else {
+            visitQueued = true;
+        }
+        markAsRead.setVisible(true);
+        markAsRead.setEnabled(!completionQueued);
+        WikiRepository.Page article = page;
+        ReadingHistory.run(this, history -> history.record(article.slug(), article.title(), openedAt, completed),
+                saved -> {
+                    if (completed) {
+                        completionQueued = false;
+                    } else if (saved == null) {
+                        visitQueued = false;
+                    }
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    if (saved != null) {
+                        read |= saved;
+                    }
+                    markAsRead.setEnabled(!completionQueued);
+                    markAsRead.setVisible(!read);
+                    if (manual) {
+                        Toast.makeText(this, read ? R.string.marked_as_read : R.string.mark_as_read_failed,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                    scheduleProgressCheck(saved == null ? 4000 : PROGRESS_INTERVAL_MS);
+                });
     }
 
     private void showPageError() {

@@ -16,6 +16,10 @@
             android:name=".ArticleActivity"
             android:exported="false" />
         <activity
+            android:name=".HistoryActivity"
+            android:exported="false"
+            android:label="@string/history_title" />
+        <activity
             android:name=".MainActivity"
             android:exported="true">
             <intent-filter>
