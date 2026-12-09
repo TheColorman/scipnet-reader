@@ -24,7 +24,6 @@ import java.util.concurrent.Executors;
 
 public final class ArticleActivity extends Activity {
     private static final String TAG = "ScipnetReader";
-    private static final String EXTRA_DEMO = "org.scipnet.reader.DEMO";
     private static final String EXTRA_SLUG = "org.scipnet.reader.SLUG";
     private static final String EXTRA_TITLE = "org.scipnet.reader.TITLE";
     private static final String EXTRA_FRAGMENT = "org.scipnet.reader.FRAGMENT";
@@ -42,7 +41,6 @@ public final class ArticleActivity extends Activity {
     private WikiRenderer renderer;
     private WebView webView;
     private Toolbar toolbar;
-    private TextView demoBody;
     private MenuItem credits;
     private String slug;
     private String fragment;
@@ -50,10 +48,6 @@ public final class ArticleActivity extends Activity {
     private int textSize;
     private int restoredScrollY;
     private boolean loadingImage;
-
-    static Intent intent(Context context, Article article) {
-        return new Intent(context, ArticleActivity.class).putExtra(EXTRA_DEMO, article.name());
-    }
 
     static Intent intent(Context context, String slug, String title) {
         return new Intent(context, ArticleActivity.class)
@@ -68,10 +62,6 @@ public final class ArticleActivity extends Activity {
         restoredScrollY = savedInstanceState == null ? -1 : savedInstanceState.getInt(SCROLL_Y, -1);
         slug = getIntent().getStringExtra(EXTRA_SLUG);
         fragment = getIntent().getStringExtra(EXTRA_FRAGMENT);
-        if (slug == null) {
-            showDemo();
-            return;
-        }
         if (!isPageSlug(slug)) {
             finish();
             return;
@@ -132,25 +122,6 @@ public final class ArticleActivity extends Activity {
         super.onDestroy();
     }
 
-    private void showDemo() {
-        String name = getIntent().getStringExtra(EXTRA_DEMO);
-        Article article;
-        try {
-            article = Article.valueOf(name == null ? "" : name);
-        } catch (IllegalArgumentException ignored) {
-            finish();
-            return;
-        }
-        setContentView(R.layout.reader);
-        setupToolbar(getText(R.string.app_name));
-        setTitle(article.title);
-        ((TextView) findViewById(R.id.article_number)).setText(article.number);
-        ((TextView) findViewById(R.id.article_title)).setText(article.title);
-        ((TextView) findViewById(R.id.article_summary)).setText(article.summary);
-        demoBody = findViewById(R.id.article_body);
-        demoBody.setText(article.body);
-    }
-
     private void setupToolbar(CharSequence title) {
         ScreenInsets.applyTo(findViewById(R.id.screen));
         toolbar = findViewById(R.id.reader_toolbar);
@@ -164,18 +135,16 @@ public final class ArticleActivity extends Activity {
             showTextSizeControls();
             return true;
         });
-        if (slug != null) {
-            menu.add(R.string.open_source).setOnMenuItemClickListener(item -> {
-                openBrowser(sourceLink());
-                return true;
-            });
-            credits = menu.add(R.string.article_credits);
-            credits.setEnabled(false);
-            credits.setOnMenuItemClickListener(item -> {
-                showCredits();
-                return true;
-            });
-        }
+        menu.add(R.string.open_source).setOnMenuItemClickListener(item -> {
+            openBrowser(sourceLink());
+            return true;
+        });
+        credits = menu.add(R.string.article_credits);
+        credits.setEnabled(false);
+        credits.setOnMenuItemClickListener(item -> {
+            showCredits();
+            return true;
+        });
     }
 
     private void showTextSizeControls() {
@@ -222,9 +191,6 @@ public final class ArticleActivity extends Activity {
         if (webView != null) {
             webView.getSettings().setTextZoom(
                     Math.round(textSize * getResources().getConfiguration().fontScale));
-        }
-        if (demoBody != null) {
-            demoBody.setTextSize(18f * textSize / DEFAULT_SIZE);
         }
     }
 

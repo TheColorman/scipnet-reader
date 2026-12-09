@@ -71,11 +71,6 @@ public final class MainActivity extends Activity {
         statusView = findViewById(R.id.catalog_status);
         refreshButton = findViewById(R.id.refresh_catalog);
         refreshButton.setOnClickListener(view -> requestCatalog(hasNetwork()));
-
-        LinearLayout demo = findViewById(R.id.demo_articles);
-        for (Article article : Article.values()) {
-            addDemoCard(demo, article);
-        }
     }
 
     @Override
@@ -243,15 +238,6 @@ public final class MainActivity extends Activity {
                     startActivity(ArticleActivity.intent(this, hub.slug(), hub.title())));
             catalogView.addView(row);
         }
-    }
-
-    private void addDemoCard(LinearLayout list, Article article) {
-        View card = getLayoutInflater().inflate(R.layout.article_card, list, false);
-        ((TextView) card.findViewById(R.id.article_title)).setText(article.title);
-        ((TextView) card.findViewById(R.id.article_number)).setText(article.number);
-        ((TextView) card.findViewById(R.id.article_summary)).setText(article.summary);
-        card.setOnClickListener(view -> startActivity(ArticleActivity.intent(this, article)));
-        list.addView(card);
     }
 
     private static Catalog selectHubs(List<WikiRepository.Page> pages) {

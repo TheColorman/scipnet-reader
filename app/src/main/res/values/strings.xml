@@ -5,13 +5,12 @@
     <string name="nav_search">Search</string>
     <string name="nav_downloads">Downloads</string>
     <string name="nav_profile">Profile</string>
-    <string name="demo_label">OFFLINE DEMO</string>
     <string name="archive_label">SCP WIKI ARCHIVE</string>
     <string name="archive_intro">Browse the SCP Wiki. Pages you open are saved for offline reading.</string>
     <string name="catalog_refresh">Refresh</string>
     <string name="catalog_refreshing">Refreshing the archive catalog…</string>
     <string name="catalog_saved">Showing the saved catalog. Updates are unavailable right now.</string>
-    <string name="catalog_unavailable">Connect to the internet to download the archive catalog. The demo below is available offline.</string>
+    <string name="catalog_unavailable">Connect to the internet to download the archive catalog.</string>
     <string name="catalog_available">Catalog saved for offline browsing.</string>
     <string name="catalog_discovery">DISCOVER</string>
     <string name="catalog_series">SCP BY SERIES</string>
@@ -36,14 +35,4 @@
     <string name="no_browser">No browser is available to open this link.</string>
     <string name="image_loading">Loading image…</string>
     <string name="image_unavailable">This image could not be loaded.</string>
-
-    <string name="hour_id">DEMO FILE 01</string>
-    <string name="hour_title">The Borrowed Hour</string>
-    <string name="hour_summary">The clock at the end of Platform 4 has an extra hour and no minute hand.</string>
-    <string name="hour_body">At the end of Platform 4 is a railway clock with one hand. Between midnight and one, the hand points to a notch beyond the numbered face. The station timetable leaves that notch blank.\n\nThe first person to notice was a cleaner named Lark. She had time to sweep the platform twice and drink the rest of her tea before the departure board changed. When she got home, the tea was cold but her watch had not moved.\n\nThe clock was removed for inspection. The following morning, a paper timetable appeared in the empty mounting bracket. It listed trains that had been canceled years earlier, plus a service with no destination. No one has boarded it. The station manager leaves a light on at the far end of the platform anyway.\n\nArchive note: At Lark’s request, her copy of the timetable has been returned. It was folded to fit a coat pocket, with the blank hour circled in pencil.</string>
-
-    <string name="echoes_id">DEMO FILE 02</string>
-    <string name="echoes_title">Echoes in the Stacks</string>
-    <string name="echoes_summary">One aisle returns the sound of pages turning, even when the library is empty.</string>
-    <string name="echoes_body">The third aisle can be identified by the sound of a page turning just after the lights go out. The books are never in a different order the next morning, but the bookmarks sometimes move.\n\nAn overnight recording captured a sequence of soft clicks. A retired librarian recognized the rhythm as the date stamp from the old checkout desk. She sat in the aisle the following evening and read a book aloud until closing. The sound stopped when she reached the last page.\n\nSince then, the desk has kept a pencil and a stack of blank borrowing cards. In the morning, there is sometimes a card with a date on it. None has ever listed a title.\n\nArchive note: The cards are kept in chronological order, except for one marked simply “tomorrow.” It goes at the back.</string>
 </resources>

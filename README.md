@@ -48,7 +48,6 @@ The output is `app/build/outputs/apk/debug/app-debug.apk`.
 - Home shows the saved catalog and refreshes it when connected.
   The numbered series, Lost SCP Series, Top Rated, Tales, and other hubs come
   from the API's daily snapshots.
-  The two original demo entries are always available, even on a fresh offline install.
   Search, Downloads, and Profile are placeholders for now.
 - Opening an uncached article may take a moment: the API publishes article
   bodies in batches, not as individual requests. When the API has no entry,
