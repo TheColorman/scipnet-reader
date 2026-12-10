@@ -78,13 +78,14 @@ public final class ArticleActivity extends Activity {
         openedAt = savedInstanceState == null ? System.currentTimeMillis() : savedInstanceState.getLong(OPENED_AT);
         slug = getIntent().getStringExtra(EXTRA_SLUG);
         fragment = getIntent().getStringExtra(EXTRA_FRAGMENT);
-        if (!isPageSlug(slug)) {
+        if (!isPageTarget(slug)) {
             finish();
             return;
         }
 
-        sourceUrl = new Uri.Builder().scheme("https").authority("scp-wiki.wikidot.com")
-                .appendPath(slug).build().toString();
+        sourceUrl = WikiHubRoute.isTalesListing(slug) ? WikiDataSource.WIKI + slug
+                : new Uri.Builder().scheme("https").authority("scp-wiki.wikidot.com")
+                        .appendPath(slug).build().toString();
         repository = new WikiRepository(this);
         setContentView(R.layout.wiki_reader);
         webView = findViewById(R.id.wiki_page);
@@ -101,7 +102,7 @@ public final class ArticleActivity extends Activity {
         renderer = new WikiRenderer(this, webView, new WikiRenderer.Navigation() {
             @Override
             public void openArticle(String target, String anchor) {
-                if (isPageSlug(target)) {
+                if (isPageTarget(target)) {
                     startActivity(intent(ArticleActivity.this, target, null)
                             .putExtra(EXTRA_FRAGMENT, anchor));
                 }
@@ -473,8 +474,8 @@ public final class ArticleActivity extends Activity {
                 && uri.getHost() != null;
     }
 
-    private static boolean isPageSlug(String value) {
-        return value != null && value.length() <= 255
-                && value.matches("[\\p{L}\\p{N}][\\p{L}\\p{N}:_+.\\-]*");
+    private static boolean isPageTarget(String value) {
+        return WikiHubRoute.isTalesListing(value) || (value != null && value.length() <= 255
+                && value.matches("[\\p{L}\\p{N}][\\p{L}\\p{N}:_+.\\-]*"));
     }
 }

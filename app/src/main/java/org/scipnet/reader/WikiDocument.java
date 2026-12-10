@@ -326,7 +326,7 @@ final class WikiDocument {
             return;
         }
         URI image = WikiAssetCache.approved(url, Kind.IMAGE);
-        String article = articleSlug(url);
+        String article = wikiPageTarget(url);
         String target;
         if (image != null && WikiAssetCache.looksLikeImage(image)) {
             target = registerLink(Action.IMAGE, image.toASCIIString());
@@ -344,10 +344,14 @@ final class WikiDocument {
         }
     }
 
-    private String articleSlug(URI url) {
+    private String wikiPageTarget(URI url) {
         String path = url.getPath();
         if (!WikiAssetCache.wikiHost(url.getHost()) || url.getRawQuery() != null || path.length() < 2) {
             return null;
+        }
+        String route = url.getRawPath().substring(1);
+        if (WikiHubRoute.isTalesListing(route)) {
+            return route;
         }
         String candidate = path.substring(1).toLowerCase(Locale.ROOT);
         return SLUG.matcher(candidate).matches() && !candidate.startsWith("system:")

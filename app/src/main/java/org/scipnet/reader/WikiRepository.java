@@ -120,7 +120,7 @@ final class WikiRepository {
 
     /** Returns null for a slug that isn't available offline. */
     Page cachedPage(String slug) throws IOException {
-        String normalized = normalizeSlug(slug);
+        String normalized = normalizePageTarget(slug);
         if (normalized == null) {
             return null;
         }
@@ -129,9 +129,9 @@ final class WikiRepository {
             if (entry == null || entry.html() == null || !normalized.equals(entry.slug())) {
                 throw new IOException("Invalid cached article: " + normalized);
             }
-            return entry.toPage(FEATURED.contains(normalized));
+            return entry.toPage(isHub(normalized));
         } catch (NoSuchFileException e) {
-            return readHubs(normalized::equals).get(normalized);
+            return WikiHubRoute.isTalesListing(normalized) ? null : readHubs(normalized::equals).get(normalized);
         } catch (IllegalStateException e) {
             throw new IOException("Invalid cached article: " + normalized, e);
         }
@@ -139,9 +139,13 @@ final class WikiRepository {
 
     /** Uses a saved article, refreshing known incomplete snapshots when online. */
     Page fetchPage(String slug) throws IOException {
-        String normalized = normalizeSlug(slug);
+        String normalized = normalizePageTarget(slug);
         if (normalized == null) {
             throw new IOException("Invalid page slug");
+        }
+        if (WikiHubRoute.isTalesListing(normalized)) {
+            Page cached = tryCachedPage(normalized);
+            return cached != null ? cached : fetchOriginal(normalized, null);
         }
         if (ORIGINAL_FIRST.equals(normalized)) {
             synchronized (ORIGINAL_FIRST_WRITER) {
@@ -351,7 +355,7 @@ final class WikiRepository {
     }
 
     private static Entry readEntry(JsonReader reader, String rawKey, boolean localArticle) throws IOException {
-        String key = normalizeSlug(rawKey);
+        String key = localArticle ? normalizePageTarget(rawKey) : normalizeSlug(rawKey);
         if (key == null || reader.peek() != JsonToken.BEGIN_OBJECT) {
             reader.skipValue();
             return null;
@@ -386,7 +390,8 @@ final class WikiRepository {
         }
         reader.endObject();
         String urlSlug = slugFromUrl(url);
-        String slug = first(normalizeSlug(link), first(urlSlug, key));
+        String linkTarget = localArticle ? normalizePageTarget(link) : normalizeSlug(link);
+        String slug = first(linkTarget, first(urlSlug, key));
         if (contentFile != null
                 && (contentFile.length() > 200 || !RELATIVE_JSON.matcher(contentFile).matches())) {
             contentFile = null;
@@ -421,6 +426,14 @@ final class WikiRepository {
         }
         String normalized = raw.trim().toLowerCase(Locale.ROOT);
         return SLUG.matcher(normalized).matches() ? normalized : null;
+    }
+
+    private static String normalizePageTarget(String value) {
+        return WikiHubRoute.isTalesListing(value) ? value : normalizeSlug(value);
+    }
+
+    private static boolean isHub(String slug) {
+        return FEATURED.contains(slug) || WikiHubRoute.isTalesListing(slug);
     }
 
     private static String first(String value, String fallback) {
@@ -471,7 +484,8 @@ final class WikiRepository {
     }
 
     private Path articleFile(String slug) {
-        return directory.resolve("articles").resolve(slug + ".json");
+        // Listing routes have multiple segments; @ is outside both slug and tag syntax.
+        return directory.resolve("articles").resolve(slug.replace('/', '@') + ".json");
     }
 
     private Page tryCachedPage(String slug) {
@@ -487,7 +501,7 @@ final class WikiRepository {
         WikiDataSource.checkInterrupted();
         return writeCache(articleFile(entry.slug()), writer -> {
             writeFields(writer, entry);
-            return entry.toPage(FEATURED.contains(entry.slug()));
+            return entry.toPage(isHub(entry.slug()));
         });
     }
 

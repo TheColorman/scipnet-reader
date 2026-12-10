@@ -43,13 +43,14 @@ final class WikiDataSource implements AutoCloseable {
         return open(BASE + path, validators, false);
     }
 
-    static WikiDataSource openWikiPage(String slug) throws IOException {
-        // Only fetch single public Wiki page paths, never commands, user-supplied URLs or redirects.
-        if (slug == null || slug.length() > 200 || !WIKI_PAGE_SLUG.matcher(slug).matches()
-                || slug.startsWith("system:") || slug.startsWith("forum:") || slug.startsWith("random:")) {
-            throw new IOException("Invalid canonical Wiki page slug");
+    static WikiDataSource openWikiPage(String path) throws IOException {
+        // Only fetch public articles and supported listing routes from the canonical Wiki.
+        if (!WikiHubRoute.isTalesListing(path) && (path == null || path.length() > 200
+                || !WIKI_PAGE_SLUG.matcher(path).matches()
+                || path.startsWith("system:") || path.startsWith("forum:") || path.startsWith("random:"))) {
+            throw new IOException("Invalid canonical Wiki page path");
         }
-        return open(WIKI + slug, Validators.NONE, true);
+        return open(WIKI + path, Validators.NONE, true);
     }
 
     private static WikiDataSource open(String address, Validators validators, boolean wikiPage)
