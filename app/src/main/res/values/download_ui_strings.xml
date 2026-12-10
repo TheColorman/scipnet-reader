@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="profile_storage">Offline downloads use %1$s.</string>
+    <string name="profile_storage_loading">Calculating offline download storage…</string>
+    <string name="profile_storage_unavailable">Offline download storage is unavailable.</string>
+    <string name="profile_recent_activity">RECENT ACTIVITY</string>
+    <string name="profile_recent_loading">Loading recent activity…</string>
+    <string name="profile_recent_empty">Articles you’re reading or have downloaded will appear here.</string>
+    <string name="profile_recent_unavailable">Some recent activity is unavailable.</string>
+
+    <string name="downloads_loading">Loading downloads…</string>
+    <string name="downloads_empty">No downloads yet. Download an article from its reader menu.</string>
+    <string name="downloads_load_failed">Could not load downloads.</string>
+    <string name="downloads_requests">DOWNLOAD REQUESTS</string>
+    <string name="downloads_saved_pages">SAVED PAGES</string>
+    <string name="downloads_no_saved_pages">No pages saved yet.</string>
+    <string name="downloads_downloaded">Downloaded</string>
+    <string name="downloads_queued">Queued</string>
+    <string name="downloads_running">Downloading</string>
+    <string name="downloads_complete">Complete</string>
+    <string name="downloads_partial">Partially saved</string>
+    <string name="downloads_failed">Failed</string>
+    <string name="downloads_cancelled">Cancelled</string>
+    <string name="downloads_job_state">%1$s · Depth %2$d</string>
+    <string name="downloads_job_counts">Saved: %1$d · Pending: %2$d · With issues: %3$d</string>
+    <string name="downloads_job_limit">Offline page storage is full. The remaining pages were skipped.</string>
+    <string name="downloads_cancel">Cancel download</string>
+    <string name="downloads_cancel_named">Cancel download of %1$s</string>
+
+    <string name="download_settings_title">Download settings</string>
+    <string name="profile_settings">Settings</string>
+    <string name="settings_save">Save</string>
+    <string name="settings_default_depth">Default download depth</string>
+    <string name="settings_default_depth_summary">0 saves only the current page. Each additional level follows links one step farther.</string>
+    <string name="settings_parallelism">Simultaneous downloads</string>
+    <string name="settings_parallelism_summary">Maximum number of pages downloaded at the same time.</string>
+    <string name="settings_cooldown">Cooldown (seconds)</string>
+    <string name="settings_cooldown_summary">Wait this long before starting another page in the same download slot. Set to 0 for no wait.</string>
+    <string name="settings_number_range">Enter a number from %1$d to %2$d.</string>
+    <string name="settings_number_hint">%1$d–%2$d</string>
+    <string name="settings_number_value" translatable="false">%1$d</string>
+</resources>

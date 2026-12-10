@@ -12,6 +12,7 @@ import android.widget.Toolbar;
 public final class HistoryActivity extends Activity {
     private ArrayAdapter<ReadingHistory.Entry> entries;
     private TextView status;
+    private int loadGeneration;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -28,9 +29,7 @@ public final class HistoryActivity extends Activity {
                 View row = recycled != null ? recycled
                         : getLayoutInflater().inflate(R.layout.history_row, parent, false);
                 ReadingHistory.Entry entry = getItem(position);
-                ((TextView) row.findViewById(R.id.history_title)).setText(entry.title());
-                ((TextView) row.findViewById(R.id.history_state)).setText(
-                        entry.read() ? R.string.history_read : R.string.history_reading);
+                bindArticleRow(row, entry.title(), entry, false);
                 return row;
             }
         };
@@ -43,10 +42,11 @@ public final class HistoryActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
+    protected void onStart() {
+        super.onStart();
+        int generation = ++loadGeneration;
         ReadingHistory.run(this, ReadingHistory::entries, history -> {
-            if (isFinishing() || isDestroyed()) {
+            if (generation != loadGeneration || isFinishing()) {
                 return;
             }
             status.setText(history == null ? R.string.history_unavailable : R.string.history_empty);
@@ -57,5 +57,23 @@ public final class HistoryActivity extends Activity {
             }
             entries.notifyDataSetChanged();
         });
+    }
+
+    @Override
+    protected void onStop() {
+        loadGeneration++;
+        super.onStop();
+    }
+
+    static void bindArticleRow(View row, String title, ReadingHistory.Entry history, boolean downloaded) {
+        ((TextView) row.findViewById(R.id.history_title)).setText(title);
+        TextView state = row.findViewById(R.id.history_state);
+        state.setVisibility(history == null ? View.GONE : View.VISIBLE);
+        if (history != null) {
+            state.setText(history.read() ? R.string.history_read : R.string.history_reading);
+            state.setTextColor(row.getContext().getColor(history.read() ? R.color.read_text : R.color.reading_text));
+            state.setBackgroundResource(history.read() ? R.drawable.read_chip : R.drawable.reading_chip);
+        }
+        row.findViewById(R.id.history_downloaded).setVisibility(downloaded ? View.VISIBLE : View.GONE);
     }
 }

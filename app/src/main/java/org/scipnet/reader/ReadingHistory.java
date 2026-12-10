@@ -17,7 +17,7 @@ import java.util.function.Function;
 
 /** App-private, offline reading history. All database work runs on the same worker. */
 final class ReadingHistory extends SQLiteOpenHelper {
-    record Entry(String slug, String title, boolean read) {}
+    record Entry(String slug, String title, boolean read, long openedAt) {}
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static ReadingHistory instance;
@@ -79,10 +79,11 @@ final class ReadingHistory extends SQLiteOpenHelper {
 
     List<Entry> entries() {
         try (Cursor cursor = getReadableDatabase().rawQuery(
-                "SELECT slug, title, completed FROM history ORDER BY opened_at DESC, slug", null)) {
+                "SELECT slug, title, completed, opened_at FROM history ORDER BY opened_at DESC, slug", null)) {
             List<Entry> entries = new ArrayList<>();
             while (cursor.moveToNext()) {
-                entries.add(new Entry(cursor.getString(0), cursor.getString(1), cursor.getInt(2) != 0));
+                entries.add(new Entry(cursor.getString(0), cursor.getString(1),
+                        cursor.getInt(2) != 0, cursor.getLong(3)));
             }
             return entries;
         }

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/profile_storage"
+        style="@style/ArchiveSecondary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="4dp"
+        android:paddingBottom="12dp"
+        android:text="@string/profile_storage_loading" />
+
+    <include
+        android:id="@+id/settings_button"
+        layout="@layout/catalog_row" />
+
+    <include
+        android:id="@+id/history_button"
+        layout="@layout/catalog_row" />
+
+    <TextView
+        style="@style/ArchiveLabel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityHeading="true"
+        android:paddingTop="24dp"
+        android:paddingBottom="8dp"
+        android:text="@string/profile_recent_activity" />
+
+    <TextView
+        android:id="@+id/profile_recent_status"
+        style="@style/ArchiveSecondary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingVertical="4dp"
+        android:text="@string/profile_recent_loading" />
+</LinearLayout>

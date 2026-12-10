@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="reading_text">#9BCCFF</color>
+    <color name="read_text">#A5E8B4</color>
+
+    <style name="ArticleChip" parent="ArchiveSecondary">
+        <item name="android:paddingHorizontal">8dp</item>
+        <item name="android:paddingVertical">3dp</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+
+    <style name="DownloadSettingsInput">
+        <item name="android:inputType">number</item>
+        <item name="android:singleLine">true</item>
+    </style>
+</resources>

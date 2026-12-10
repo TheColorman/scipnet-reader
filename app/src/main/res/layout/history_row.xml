@@ -15,11 +15,26 @@
         android:layout_height="wrap_content"
         android:textColor="@color/text_primary" />
 
-    <TextView
-        android:id="@+id/history_state"
-        style="@style/ArchiveSecondary"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:textSize="13sp" />
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/history_state"
+            style="@style/ArticleChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp" />
+
+        <TextView
+            android:id="@+id/history_downloaded"
+            style="@style/ArticleChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/downloaded_chip"
+            android:text="@string/downloads_downloaded"
+            android:visibility="gone" />
+    </LinearLayout>
 </LinearLayout>

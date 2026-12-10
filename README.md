@@ -48,7 +48,7 @@ The output is `app/build/outputs/apk/debug/app-debug.apk`.
 - Home shows the saved catalog and refreshes it when connected.
   The numbered series, Lost SCP Series, Top Rated, Tales, and other hubs come
   from the API's daily snapshots.
-  Search and Downloads are placeholders for now.
+  Search is a placeholder for now.
 - Opening an uncached article may take a moment: the API publishes article
   bodies in batches, not as individual requests. When the API has no entry,
   the reader tries the original Wiki page. Previously opened pages and their
@@ -56,6 +56,13 @@ The output is `app/build/outputs/apk/debug/app-debug.apk`.
 - **Profile → History** shows articles opened on this device. Articles are marked
   **Reading** when opened and **Read** when you reach the end. You can also use
   **Mark as read** from the reader menu.
+- Choose **Download** from the reader menu. Depth `0` saves the current page;
+  each additional level follows links to other supported SCP Wiki pages.
+  **Downloads** shows progress and saved pages, and **Profile** shows storage
+  used and recent activity.
+  **Profile → Settings** lets you change the default depth, the number of
+  simultaneous page downloads, and the pause between pages per download slot.
+  New installs use one slot and a one-second pause.
 - The reader's **Text size** controls use **−**, **+**, and **Reset**. Tap a
   supported image to open it full-screen with pinch or double-tap zoom and
   drag to pan.
