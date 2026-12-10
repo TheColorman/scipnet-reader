@@ -39,7 +39,12 @@
     <string name="text_size_percent">%1$d%%</string>
     <string name="open_source">Open on SCP Wiki</string>
     <string name="article_credits">Source and credits</string>
-    <string name="article_credit_details">%1$s\nBy %2$s · SCP Wiki\n%3$s\n\nArticle text: CC BY-SA 3.0 unless otherwise stated. Images may have separate credits on the original page.</string>
+    <string name="credits_byline">By %1$s · SCP Wiki</string>
+    <string name="credits_source_label">SOURCE</string>
+    <string name="credits_license_label">LICENSE</string>
+    <string name="credits_copy_url">Copy URL</string>
+    <string name="credits_url_copied">URL copied</string>
+    <string name="credits_license_details">Article text is CC BY-SA 3.0 unless otherwise stated. Image credits are on the original page.</string>
     <string name="unknown_author">Unknown author</string>
     <string name="open_license">View license</string>
     <string name="no_browser">No browser is available to open this link.</string>

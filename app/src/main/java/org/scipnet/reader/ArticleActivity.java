@@ -3,10 +3,13 @@ package org.scipnet.reader;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Menu;
@@ -460,12 +463,26 @@ public final class ArticleActivity extends Activity {
         if (creator == null || creator.trim().isEmpty()) {
             creator = getString(R.string.unknown_author);
         }
+        View info = getLayoutInflater().inflate(R.layout.article_credits, null);
+        String link = sourceLink();
+        ((TextView) info.findViewById(R.id.credits_title)).setText(page.title());
+        ((TextView) info.findViewById(R.id.credits_author)).setText(getString(R.string.credits_byline, creator));
+        ((TextView) info.findViewById(R.id.credits_url)).setText(link);
+        info.findViewById(R.id.copy_source_url).setOnClickListener(view -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(page.title(), link));
+                if (Build.VERSION.SDK_INT < 33) {
+                    Toast.makeText(this, R.string.credits_url_copied, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        info.findViewById(R.id.credits_open_source).setOnClickListener(view -> openBrowser(link));
+        info.findViewById(R.id.credits_open_license).setOnClickListener(view -> openBrowser(LICENSE_URL));
         new AlertDialog.Builder(this)
                 .setTitle(R.string.article_credits)
-                .setMessage(getString(R.string.article_credit_details, page.title(), creator, sourceUrl))
-                .setPositiveButton(R.string.open_source, (dialog, button) -> openBrowser(sourceLink()))
-                .setNeutralButton(R.string.open_license, (dialog, button) -> openBrowser(LICENSE_URL))
-                .setNegativeButton(android.R.string.cancel, null)
+                .setView(info)
+                .setPositiveButton(R.string.text_size_done, null)
                 .show();
     }
 

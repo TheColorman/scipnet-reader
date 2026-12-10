@@ -68,7 +68,8 @@ The output is `app/build/outputs/apk/debug/app-debug.apk`.
   drag to pan.
 - The reader preserves the page's styles and fonts where available. Use
   **Open on SCP Wiki** for pages or interactions the snapshot cannot reproduce,
-  and **Source and credits** for the author, original link, and license.
+  and **Source and credits** for the author, original link, and license. Use
+  **Copy URL** there to copy the source link.
 
 Article text is attributed to the SCP Wiki and its authors under
 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) unless otherwise
