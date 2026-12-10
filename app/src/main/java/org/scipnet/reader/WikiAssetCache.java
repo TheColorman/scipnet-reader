@@ -65,7 +65,15 @@ final class WikiAssetCache {
     private static final String WIKI_CDN = "cdn.scpwiki.com";
     private static final String WIKI_CDN_STORAGE = "scp-wiki-cdn.nyc3.cdn.digitaloceanspaces.com";
     private static final String WIKIDOT_CDN = "d3g0gp89917ko0.cloudfront.net";
+    private static final String WIKIDOT_AVATAR_CDN = "d2qhngyckgiutd.cloudfront.net";
+    private static final Set<String> JP_IMAGE_HOSTS = Set.of(
+            "scp-jp-storage.wikidot.com", "scp-jp-storage.wdfiles.com");
     private static final String HIGHLIGHTER = "/Black-Highlighter/";
+    private static final Pattern AVATAR_QUERY = Pattern.compile(
+            "userid=[0-9]{1,10}(?:&size=(?:small|medium|large))?(?:&(?:v=[0-9a-f]{32}|timestamp=[0-9]{1,13}))?");
+    private static final Pattern KARMA_QUERY = Pattern.compile("u=[0-9]{1,10}");
+    private static final Pattern AVATAR_PATH = Pattern.compile(
+            "/(?:[0-9a-f]{32}|default_avatar)(?:_(?:small|medium|large))?");
     private static final Pattern STATIC_PATH = Pattern.compile("^/v--[a-zA-Z0-9-]+/common--(?:theme|images|javascript|modules)/.+$");
     private static final Pattern WIKI_LIBRARY = Pattern.compile(
             "^/v--[a-zA-Z0-9-]+/common--javascript/(?:jquery(?:\\.min|-ui\\.min|\\.form)?|skrollr(?:\\.min)?)\\.js$");
@@ -144,7 +152,10 @@ final class WikiAssetCache {
                     || (inter && path.endsWith(".css")) || (awesome && path.endsWith(".css"))
                     || (files && path.startsWith("/local--code/"))
                     || ("fonts.googleapis.com".equals(host) && (path.equals("/css") || path.equals("/css2")));
-            case IMAGE -> attachment || cdn || wikidot || highlighter;
+            case IMAGE -> attachment || cdn || wikidot || highlighter
+                    || (JP_IMAGE_HOSTS.contains(host) && path.startsWith("/local--files/")
+                    && IMAGE_EXTENSION.matcher(path).matches() && uri.getRawQuery() == null)
+                    || isWikidotProfileImage(host, path, uri.getRawQuery());
             case FONT -> attachment || cdn || wikidot || highlighter
                     || ((inter || awesome) && looksLikeFont(uri))
                     || ("fonts.gstatic.com".equals(host) && path.startsWith("/s/"));
@@ -159,6 +170,15 @@ final class WikiAssetCache {
         // Upgrade legacy Wiki asset links and deliberately drop the fragment from fetch/cache keys.
         return URI.create("https://" + host + path
                 + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery()));
+    }
+
+    private static boolean isWikidotProfileImage(String host, String path, String query) {
+        if (WIKIDOT_AVATAR_CDN.equals(host)) {
+            return query == null && AVATAR_PATH.matcher(path).matches();
+        }
+        return "www.wikidot.com".equals(host) && query != null
+                && (("/avatar.php".equals(path) && AVATAR_QUERY.matcher(query).matches())
+                || ("/userkarma.php".equals(path) && KARMA_QUERY.matcher(query).matches()));
     }
 
     static boolean looksLikeImage(URI uri) {
