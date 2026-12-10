@@ -7,6 +7,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
@@ -17,8 +18,10 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -49,10 +52,15 @@ final class WikiAssetCache {
 
     private static final long MAX_CACHE_BYTES = 64L << 20;
     private static final int MAX_CACHE_ENTRIES = 512;
+    private static final long MAX_PINNED_BYTES = 512L << 20;
+    private static final String PINNED_STAGING_PREFIX = ".asset-";
+    private static final String PINNED_BODY = "body";
+    private static final String PINNED_META = "meta";
     private static final int TIMEOUT_MS = 4_000;
     private static final int MAX_REDIRECTS = 4;
     private static final Semaphore DOWNLOADS = new Semaphore(4);
     private static final Object DISK = new Object();
+    private static final Map<File, Long> PINNED_BYTES = new ConcurrentHashMap<>();
     private static final Object[] KEYS = new Object[32];
     static {
         Arrays.setAll(KEYS, ignored -> new Object());
@@ -93,9 +101,15 @@ final class WikiAssetCache {
             "application/javascript", "application/x-javascript", "text/javascript");
 
     private final File directory;
+    private final File pinnedDirectory;
 
     WikiAssetCache(Context context) {
-        directory = new File(context.getNoBackupFilesDir(), "wiki-assets-v1");
+        this(context.getNoBackupFilesDir());
+    }
+
+    WikiAssetCache(File dataDirectory) {
+        directory = new File(dataDirectory, "wiki-assets-v1");
+        pinnedDirectory = new File(dataDirectory, "wiki-assets-offline-v1");
     }
 
     static boolean wikiHost(String host) {
@@ -191,15 +205,35 @@ final class WikiAssetCache {
     }
 
     Asset load(URI target, Kind kind, URI referer) throws IOException {
+        return load(target, kind, referer, false);
+    }
+
+    Asset pin(URI target, Kind kind, URI referer) throws IOException {
+        return load(target, kind, referer, true);
+    }
+
+    private Asset load(URI target, Kind kind, URI referer, boolean pin) throws IOException {
+        WikiDataSource.checkInterrupted();
         URI url = approved(target, kind);
         if (url == null) {
             throw new IOException("Asset URL is not allowed");
         }
         String key = digest(kind.name() + " " + url.toASCIIString());
         synchronized (KEYS[(key.hashCode() & Integer.MAX_VALUE) % KEYS.length]) {
-            Asset cached = cacheEntry(key, kind);
-            if (cached != null) {
-                return cached;
+            WikiDataSource.checkInterrupted();
+            synchronized (DISK) {
+                File pinned = new File(pinnedDirectory, key);
+                Asset saved = cacheEntry(new File(pinned, PINNED_BODY), new File(pinned, PINNED_META), kind);
+                if (saved != null) {
+                    return saved;
+                }
+                File body = file(key, ".body");
+                File metadata = file(key, ".meta");
+                Asset cached = cacheEntry(body, metadata, kind);
+                if (cached != null) {
+                    body.setLastModified(System.currentTimeMillis());
+                    return pin ? savePinned(key, cached, metadata) : cached;
+                }
             }
             try {
                 if (!DOWNLOADS.tryAcquire(TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -207,39 +241,37 @@ final class WikiAssetCache {
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                throw new IOException("Asset load interrupted", interrupted);
+                InterruptedIOException cancelled = new InterruptedIOException("Asset load interrupted");
+                cancelled.initCause(interrupted);
+                throw cancelled;
             }
             try {
-                return download(url, kind, referer, key);
+                return download(url, kind, referer, key, pin);
             } finally {
                 DOWNLOADS.release();
             }
         }
     }
 
-    private Asset cacheEntry(String key, Kind kind) {
-        synchronized (DISK) {
-            File body = file(key, ".body");
-            if (!body.isFile() || body.length() <= 0 || body.length() > kind.maxBytes) {
-                return null;
-            }
-            Properties properties = new Properties();
-            try (InputStream input = new FileInputStream(file(key, ".meta"))) {
-                properties.load(input);
-                URI url = approved(resolve(null, properties.getProperty("url")), kind);
-                String mime = properties.getProperty("mime");
-                if (url != null && mime != null && mime.equals(mime(kind, url, mime))) {
-                    body.setLastModified(System.currentTimeMillis());
-                    return new Asset(body, url, mime);
-                }
-            } catch (IOException | IllegalArgumentException ignored) {
-                // A missing or unreadable cache entry is a cache miss.
-            }
+    private static Asset cacheEntry(File body, File metadata, Kind kind) {
+        if (!body.isFile() || body.length() <= 0 || body.length() > kind.maxBytes) {
             return null;
         }
+        Properties properties = new Properties();
+        try (InputStream input = new FileInputStream(metadata)) {
+            properties.load(input);
+            URI url = approved(resolve(null, properties.getProperty("url")), kind);
+            String mime = properties.getProperty("mime");
+            if (url != null && mime != null && mime.equals(mime(kind, url, mime))) {
+                return new Asset(body, url, mime);
+            }
+        } catch (IOException | IllegalArgumentException ignored) {
+            // A missing or unreadable cache entry is a cache miss.
+        }
+        return null;
     }
 
-    private Asset download(URI url, Kind kind, URI referer, String key) throws IOException {
+    private Asset download(URI url, Kind kind, URI referer, String key, boolean pin) throws IOException {
         long start = System.nanoTime();
         for (int i = 0; i <= MAX_REDIRECTS; i++) {
             checkDeadline(start);
@@ -269,7 +301,7 @@ final class WikiAssetCache {
                 if (mime == null) {
                     throw new IOException("Unexpected asset content type");
                 }
-                return save(connection, key, kind.maxBytes, url, mime, start);
+                return save(connection, key, kind.maxBytes, url, mime, start, pin);
             } finally {
                 connection.disconnect();
             }
@@ -278,7 +310,7 @@ final class WikiAssetCache {
     }
 
     private Asset save(HttpsURLConnection connection, String key, int limit, URI url, String mime,
-                       long start) throws IOException {
+                       long start, boolean pin) throws IOException {
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
             throw new IOException("Asset cache directory is unavailable");
         }
@@ -312,6 +344,9 @@ final class WikiAssetCache {
             File body = file(key, ".body");
             File metadata = file(key, ".meta");
             synchronized (DISK) {
+                if (pin) {
+                    return savePinned(key, new Asset(temporary, url, mime), temporaryMeta);
+                }
                 // A crash between renames leaves an intentional miss, not mismatched metadata.
                 Files.deleteIfExists(metadata.toPath());
                 Files.move(temporary.toPath(), body.toPath(), StandardCopyOption.ATOMIC_MOVE,
@@ -326,6 +361,85 @@ final class WikiAssetCache {
                 temporaryMeta.delete();
             }
         }
+    }
+
+    long storedBytes() {
+        Long cached = PINNED_BYTES.get(pinnedDirectory);
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (DISK) {
+            try {
+                return pinnedBytes();
+            } catch (IOException unreadable) {
+                return 0;
+            }
+        }
+    }
+
+    // Called with DISK held, so promotion cannot race transient-cache eviction or the storage cap.
+    private Asset savePinned(String key, Asset source, File metadata) throws IOException {
+        WikiDataSource.checkInterrupted();
+        Files.createDirectories(pinnedDirectory.toPath());
+        long stored = pinnedBytes();
+        long added = source.file().length() + metadata.length();
+        if (added > MAX_PINNED_BYTES - stored) {
+            throw new IOException("Offline asset storage is full");
+        }
+        File destination = new File(pinnedDirectory, key);
+        if (destination.exists()) {
+            throw new IOException("Offline asset entry is unreadable");
+        }
+        File staging = Files.createTempDirectory(pinnedDirectory.toPath(), PINNED_STAGING_PREFIX).toFile();
+        try {
+            copyAndSync(source.file(), new File(staging, PINNED_BODY));
+            copyAndSync(metadata, new File(staging, PINNED_META));
+            WikiDataSource.checkInterrupted();
+            // The body and its validated URL/MIME metadata become visible together.
+            Files.move(staging.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            PINNED_BYTES.put(pinnedDirectory, stored + added);
+            return new Asset(new File(destination, PINNED_BODY), source.url(), source.mime());
+        } finally {
+            if (staging.exists() && !removeStaging(staging)) {
+                PINNED_BYTES.remove(pinnedDirectory);
+            }
+        }
+    }
+
+    private long pinnedBytes() throws IOException {
+        Long cached = PINNED_BYTES.get(pinnedDirectory);
+        if (cached != null) {
+            return cached;
+        }
+        if (!pinnedDirectory.exists()) {
+            return 0;
+        }
+        File[] entries = pinnedDirectory.listFiles();
+        if (entries == null) {
+            throw new IOException("Offline asset directory is unavailable");
+        }
+        long bytes = 0;
+        for (File entry : entries) {
+            if (entry.getName().startsWith(PINNED_STAGING_PREFIX) && removeStaging(entry)) {
+                continue;
+            }
+            bytes += new File(entry, PINNED_BODY).length() + new File(entry, PINNED_META).length();
+        }
+        PINNED_BYTES.put(pinnedDirectory, bytes);
+        return bytes;
+    }
+
+    private static void copyAndSync(File source, File destination) throws IOException {
+        try (FileOutputStream output = new FileOutputStream(destination)) {
+            Files.copy(source.toPath(), output);
+            output.getFD().sync();
+        }
+    }
+
+    private static boolean removeStaging(File staging) {
+        new File(staging, PINNED_BODY).delete();
+        new File(staging, PINNED_META).delete();
+        return staging.delete();
     }
 
     private void prune(File protectedBody) {
@@ -379,7 +493,8 @@ final class WikiAssetCache {
     }
 
     private static void checkDeadline(long start) throws IOException {
-        if (Thread.currentThread().isInterrupted() || System.nanoTime() - start > TimeUnit.SECONDS.toNanos(15)) {
+        WikiDataSource.checkInterrupted();
+        if (System.nanoTime() - start > TimeUnit.SECONDS.toNanos(15)) {
             throw new IOException("Asset download timed out");
         }
     }

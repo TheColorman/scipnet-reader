@@ -10,6 +10,7 @@ import org.jsoup.nodes.Node;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -52,12 +53,17 @@ final class WikiDocument {
     final URI referer;
     final byte[] html;
     final boolean hasArticleWarning;
+    final List<String> articleTargets;
     private final String slug;
     private final Map<String, Resource> resources = new LinkedHashMap<>();
     private final Map<ResourceKey, String> resourcePaths = new LinkedHashMap<>();
     private final Map<String, Link> links = new LinkedHashMap<>();
 
     WikiDocument(String slug, String pageUrl, String rawHtml, int scrollY) {
+        this(slug, pageUrl, rawHtml, scrollY, false);
+    }
+
+    WikiDocument(String slug, String pageUrl, String rawHtml, int scrollY, boolean followLinks) {
         this.slug = slug == null ? "" : slug.toLowerCase(Locale.ROOT);
         URI parsedUrl = WikiAssetCache.resolve(null, pageUrl);
         referer = parsedUrl != null && WikiAssetCache.wikiHost(parsedUrl.getHost()) ? parsedUrl
@@ -113,7 +119,19 @@ final class WikiDocument {
                         .text("Read the full article in your browser");
             }
         }
+        articleTargets = followLinks ? collectArticleTargets(body) : List.of();
         html = bytes(result);
+    }
+
+    private List<String> collectArticleTargets(Element body) {
+        Set<String> targets = new LinkedHashSet<>();
+        for (Element anchor : body.select("a[href], area[href]")) {
+            Link link = link(localPath(anchor.attr("href")));
+            if (link != null && link.action() == Action.ARTICLE && !slug.equals(link.destination())) {
+                targets.add(link.destination());
+            }
+        }
+        return Collections.unmodifiableList(new ArrayList<>(targets));
     }
 
     private static boolean adaptArticleWarning(Document source, int scrollY) {
@@ -151,6 +169,21 @@ final class WikiDocument {
 
     synchronized Resource resource(String path) {
         return resources.get(path);
+    }
+
+    synchronized List<Resource> resources() {
+        return new ArrayList<>(resources.values());
+    }
+
+    boolean registerLinkedImages() {
+        boolean complete = true;
+        for (Link link : links.values()) {
+            if (link.action() == Action.IMAGE
+                    && register(WikiAssetCache.resolve(null, link.destination()), Kind.IMAGE, 0) == null) {
+                complete = false;
+            }
+        }
+        return complete;
     }
 
     Link link(String path) {
@@ -354,7 +387,7 @@ final class WikiDocument {
             return route;
         }
         String candidate = path.substring(1).toLowerCase(Locale.ROOT);
-        return SLUG.matcher(candidate).matches() && !candidate.startsWith("system:")
+        return candidate.length() <= 200 && SLUG.matcher(candidate).matches() && !candidate.startsWith("system:")
                 && !candidate.startsWith("forum:") && !candidate.startsWith("random:") ? candidate : null;
     }
 
