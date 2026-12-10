@@ -277,13 +277,14 @@ public final class ArticleActivity extends Activity {
             } catch (IOException exception) {
                 Log.w(TAG, "Could not read the saved page", exception);
             }
-            if (saved != null) {
+            ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
+            boolean online = connectivity == null || connectivity.getActiveNetwork() != null;
+            if (saved != null && (!online || !saved.hasIncompleteSnapshot())) {
                 WikiRepository.Page cached = saved;
                 runOnUiThread(() -> displayPage(cached));
                 return;
             }
-            ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
-            if (connectivity == null || connectivity.getActiveNetwork() != null) {
+            if (online) {
                 try {
                     WikiRepository.Page fetched = repository.fetchPage(slug);
                     if (fetched != null) {

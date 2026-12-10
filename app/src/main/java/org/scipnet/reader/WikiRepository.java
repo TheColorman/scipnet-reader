@@ -26,8 +26,14 @@ import java.util.regex.Pattern;
 
 /** Blocking access to Wiki articles and the durable, app-private offline copy. */
 final class WikiRepository {
-    record Page(String slug, String title, String url, String creator, String html, boolean hub) {}
+    record Page(String slug, String title, String url, String creator, String html, boolean hub, boolean original) {
+        boolean hasIncompleteSnapshot() {
+            return !original && ORIGINAL_FIRST.equals(slug);
+        }
+    }
 
+    // The Data API omits most of this page's inline illustrations.
+    private static final String ORIGINAL_FIRST = "scp-front-jp";
     private static final List<String> FEATURED = List.of(
             "scp-series", "scp-series-2", "scp-series-3", "scp-series-4", "scp-series-5",
             "scp-series-6", "scp-series-7", "scp-series-8", "scp-series-9", "scp-series-10",
@@ -40,6 +46,7 @@ final class WikiRepository {
     private static final long INDEX_AGE_MS = 24 * 60 * 60 * 1000L;
     // Both activities may construct repositories pointing at the same files.
     private static final Object HUB_WRITER = new Object();
+    private static final Object ORIGINAL_FIRST_WRITER = new Object();
     private static final Map<String, Object> INDEX_WRITERS = Map.of(
             "items", new Object(), "tales", new Object(), "goi", new Object());
 
@@ -118,7 +125,7 @@ final class WikiRepository {
             return null;
         }
         try (JsonReader reader = openCache(articleFile(normalized))) {
-            Entry entry = readEntry(reader, normalized);
+            Entry entry = readEntry(reader, normalized, true);
             if (entry == null || entry.html() == null || !normalized.equals(entry.slug())) {
                 throw new IOException("Invalid cached article: " + normalized);
             }
@@ -130,18 +137,35 @@ final class WikiRepository {
         }
     }
 
-    /** Uses a saved article if present; otherwise looks it up and saves its content. */
+    /** Uses a saved article, refreshing known incomplete snapshots when online. */
     Page fetchPage(String slug) throws IOException {
         String normalized = normalizeSlug(slug);
         if (normalized == null) {
             throw new IOException("Invalid page slug");
         }
+        if (ORIGINAL_FIRST.equals(normalized)) {
+            synchronized (ORIGINAL_FIRST_WRITER) {
+                return fetchPage(normalized, true);
+            }
+        }
+        return fetchPage(normalized, false);
+    }
+
+    private Page fetchPage(String normalized, boolean originalFirst) throws IOException {
         Page cached = tryCachedPage(normalized);
+        IOException failure = null;
+        if (originalFirst && (cached == null || cached.hasIncompleteSnapshot())) {
+            try {
+                return fetchOriginal(normalized, cached == null ? null : cached.creator());
+            } catch (IOException e) {
+                WikiDataSource.checkInterrupted();
+                failure = e;
+            }
+        }
         if (cached != null) {
             return cached;
         }
 
-        IOException apiFailure = null;
         if (!FEATURED.contains(normalized)) {
             List<String> kinds = normalized.startsWith("scp-")
                     ? List.of("items", "tales", "goi") : List.of("tales", "goi", "items");
@@ -160,7 +184,7 @@ final class WikiRepository {
                     article = metadata.html() != null ? metadata : fetchContent(kind, metadata);
                 } catch (IOException e) {
                     WikiDataSource.checkInterrupted();
-                    apiFailure = rememberFailure(apiFailure, e);
+                    failure = rememberFailure(failure, e);
                     continue;
                 }
                 return saveArticle(article);
@@ -177,25 +201,31 @@ final class WikiRepository {
             }
         } catch (IOException e) {
             WikiDataSource.checkInterrupted();
-            apiFailure = rememberFailure(apiFailure, e);
+            failure = rememberFailure(failure, e);
         }
 
         // A catalog can link to a canonical page that is not in the dataset.
-        WikiPageFallback.Article article;
-        try {
-            article = WikiPageFallback.fetch(normalized);
-            if (article.html().length() > MAX_HTML_CHARS) {
-                throw new IOException("SCP Wiki article is too large");
+        if (!originalFirst) {
+            try {
+                return fetchOriginal(normalized, null);
+            } catch (IOException e) {
+                WikiDataSource.checkInterrupted();
+                if (failure != null) {
+                    e.addSuppressed(failure);
+                }
+                failure = e;
             }
-        } catch (IOException e) {
-            WikiDataSource.checkInterrupted();
-            if (apiFailure != null) {
-                e.addSuppressed(apiFailure);
-            }
-            throw new IOException("Couldn't look up page: " + normalized, e);
         }
-        return saveArticle(new Entry(normalized, normalized, article.title(), article.creator(),
-                null, article.html()));
+        throw new IOException("Couldn't look up page: " + normalized, failure);
+    }
+
+    private Page fetchOriginal(String normalized, String previousCreator) throws IOException {
+        WikiPageFallback.Article article = WikiPageFallback.fetch(normalized);
+        if (article.html().length() > MAX_HTML_CHARS) {
+            throw new IOException("SCP Wiki article is too large");
+        }
+        return saveArticle(new Entry(normalized, normalized, article.title(), first(article.creator(), previousCreator),
+                null, article.html(), true));
     }
 
     private static IOException rememberFailure(IOException previous, IOException failure) {
@@ -297,7 +327,7 @@ final class WikiRepository {
                 if (content != null && content.html() != null) {
                     return new Entry(metadata.key(), metadata.slug(),
                             first(content.title(), metadata.title()),
-                            first(content.creator(), metadata.creator()), null, content.html());
+                            first(content.creator(), metadata.creator()), null, content.html(), false);
                 }
                 break;
             }
@@ -308,15 +338,19 @@ final class WikiRepository {
     }
 
     private record Entry(String key, String slug, String title, String creator,
-                         String contentFile, String html) {
+                         String contentFile, String html, boolean original) {
         Page toPage(boolean hub) {
             // Use the canonical HTTPS origin for WebView-relative article URLs.
             return new Page(slug, first(title, slug), WikiDataSource.WIKI + slug,
-                    first(creator, ""), html, hub);
+                    first(creator, ""), html, hub, original);
         }
     }
 
     private static Entry readEntry(JsonReader reader, String rawKey) throws IOException {
+        return readEntry(reader, rawKey, false);
+    }
+
+    private static Entry readEntry(JsonReader reader, String rawKey, boolean localArticle) throws IOException {
         String key = normalizeSlug(rawKey);
         if (key == null || reader.peek() != JsonToken.BEGIN_OBJECT) {
             reader.skipValue();
@@ -329,6 +363,7 @@ final class WikiRepository {
         String createdBy = null;
         String contentFile = null;
         String html = null;
+        boolean original = false;
         reader.beginObject();
         while (reader.hasNext()) {
             switch (reader.nextName()) {
@@ -339,6 +374,13 @@ final class WikiRepository {
                 case "created_by" -> createdBy = readString(reader);
                 case "content_file" -> contentFile = readString(reader);
                 case "raw_content" -> html = readString(reader);
+                case "_scipnet_original" -> {
+                    if (localArticle && reader.peek() == JsonToken.BOOLEAN) {
+                        original = reader.nextBoolean();
+                    } else {
+                        reader.skipValue();
+                    }
+                }
                 default -> reader.skipValue();
             }
         }
@@ -352,7 +394,7 @@ final class WikiRepository {
         if (html != null && (html.isEmpty() || html.length() > MAX_HTML_CHARS)) {
             html = null;
         }
-        return new Entry(key, slug, title, first(creator, createdBy), contentFile, html);
+        return new Entry(key, slug, title, first(creator, createdBy), contentFile, html, original);
     }
 
     private static String slugFromUrl(String url) {
@@ -412,6 +454,9 @@ final class WikiRepository {
         writeString(writer, "creator", entry.creator());
         writeString(writer, "content_file", entry.contentFile());
         writeString(writer, "raw_content", entry.html());
+        if (entry.original()) {
+            writer.name("_scipnet_original").value(true);
+        }
         writer.endObject();
     }
 

@@ -29,7 +29,9 @@ final class WikiPageFallback {
         }
         Element title = page.selectFirst("#main-content > #page-title");
         String creator = creditedAuthor(content);
-        if (creator != null) {
+        boolean hasTranslator = content.select("#u-credit-view .credit strong").stream()
+                .anyMatch(label -> "Translator:".equals(label.text()));
+        if (creator != null && !hasTranslator) {
             // The popover requires Wiki chrome. Drop it only when the reader can
             // show the credited author itself; otherwise preserve the source markup.
             content.select("ul.creditRate:has(#u-credit-view)").remove();
@@ -47,13 +49,23 @@ final class WikiPageFallback {
             }
             // Only use an explicit single Wikidot user on the Author line, not theme or asset credits.
             if (creator != null || !(nextNonBlank(label) instanceof Element user)
-                    || !user.is("span.printuser")
-                    || !(nextNonBlank(user) instanceof Element end) || !end.normalName().equals("br")) {
+                    || !user.is("span.printuser") || !endsCreditLine(user)) {
                 return null;
             }
             creator = user.text();
         }
         return creator;
+    }
+
+    private static boolean endsCreditLine(Element user) {
+        Node end = nextNonBlank(user);
+        // Translations may link to the original author's profile in parentheses.
+        if (end instanceof TextNode open && "(".equals(open.text().trim())
+                && nextNonBlank(open) instanceof Element profile && profile.is("a[href]:not(:has(.printuser))")
+                && nextNonBlank(profile) instanceof TextNode close && ")".equals(close.text().trim())) {
+            end = nextNonBlank(close);
+        }
+        return end == null || (end instanceof Element lineBreak && lineBreak.is("br"));
     }
 
     private static Node nextNonBlank(Node node) {
