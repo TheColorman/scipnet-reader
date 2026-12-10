@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_article">Download</string>
+    <string name="download_article_title">Download for offline reading</string>
+    <string name="download_depth_label">Link depth (0–%1$d)</string>
+    <string name="download_depth_help">0 saves just this page. 1 also saves linked SCP Wiki pages. Higher values follow those links farther.</string>
+    <string name="download_limit_hint">Pages are queued automatically. You can check progress or cancel from Downloads.</string>
+    <string name="download_depth_error">Enter a number from 0 to %1$d.</string>
+    <string name="download_added">Added to Downloads</string>
+    <string name="download_not_added">Could not queue this download. It may already be queued or the queue may be full.</string>
+    <string name="download_notification_title">Downloading Wiki pages</string>
+    <string name="download_notification_text">Open SCiPNET Reader to view progress.</string>
+</resources>

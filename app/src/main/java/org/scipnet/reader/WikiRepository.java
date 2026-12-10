@@ -11,6 +11,7 @@ import java.io.OutputStreamWriter;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -31,6 +32,12 @@ final class WikiRepository {
             return !original && ORIGINAL_FIRST.equals(slug);
         }
     }
+    record Downloaded(Page page, long bytes) {}
+    static final class DownloadStorageFull extends IOException {
+        DownloadStorageFull() {
+            super("Offline page storage is full");
+        }
+    }
 
     // The Data API omits most of this page's inline illustrations.
     private static final String ORIGINAL_FIRST = "scp-front-jp";
@@ -44,9 +51,12 @@ final class WikiRepository {
             Pattern.compile("(?:[a-zA-Z0-9][a-zA-Z0-9._-]*/)*[a-zA-Z0-9][a-zA-Z0-9._-]*\\.json");
     private static final int MAX_HTML_CHARS = 4 * 1024 * 1024;
     private static final long INDEX_AGE_MS = 24 * 60 * 60 * 1000L;
+    private static final long MAX_DOWNLOAD_BYTES = 512L << 20;
     // Both activities may construct repositories pointing at the same files.
     private static final Object HUB_WRITER = new Object();
     private static final Object ORIGINAL_FIRST_WRITER = new Object();
+    private static final Object DOWNLOAD_STORAGE = new Object();
+    private static final Map<Path, Long> DOWNLOAD_BYTES = new HashMap<>();
     private static final Map<String, Object> INDEX_WRITERS = Map.of(
             "items", new Object(), "tales", new Object(), "goi", new Object());
 
@@ -124,14 +134,33 @@ final class WikiRepository {
         if (normalized == null) {
             return null;
         }
-        try (JsonReader reader = openCache(articleFile(normalized))) {
+        Page downloaded = readDownload(normalized);
+        if (downloaded != null) {
+            return downloaded;
+        }
+        try {
+            return readLocalArticle(normalized, articleFile(normalized));
+        } catch (NoSuchFileException e) {
+            return WikiHubRoute.isTalesListing(normalized) ? null : readHubs(normalized::equals).get(normalized);
+        }
+    }
+
+    private Page readDownload(String normalized) {
+        try {
+            return readLocalArticle(normalized, downloadFile(normalized));
+        } catch (IOException e) {
+            // A missing or unreadable download can be restored using the ordinary article cache.
+            return null;
+        }
+    }
+
+    private static Page readLocalArticle(String normalized, Path file) throws IOException {
+        try (JsonReader reader = openCache(file)) {
             Entry entry = readEntry(reader, normalized, true);
             if (entry == null || entry.html() == null || !normalized.equals(entry.slug())) {
                 throw new IOException("Invalid cached article: " + normalized);
             }
             return entry.toPage(isHub(normalized));
-        } catch (NoSuchFileException e) {
-            return WikiHubRoute.isTalesListing(normalized) ? null : readHubs(normalized::equals).get(normalized);
         } catch (IllegalStateException e) {
             throw new IOException("Invalid cached article: " + normalized, e);
         }
@@ -153,6 +182,59 @@ final class WikiRepository {
             }
         }
         return fetchPage(normalized, false);
+    }
+
+    /** Gives a queued download its own durable article entry, including hubs normally held in the catalog. */
+    Downloaded downloadPage(String target) throws IOException {
+        String normalized = normalizePageTarget(target);
+        if (normalized == null) {
+            throw new IOException("Invalid download target");
+        }
+        Path file = downloadFile(normalized);
+        Page previous = readDownload(normalized);
+        if (previous != null) {
+            return new Downloaded(previous, Files.size(file));
+        }
+        synchronized (DOWNLOAD_STORAGE) {
+            if (downloadedBytes(file.getParent()) >= MAX_DOWNLOAD_BYTES) {
+                throw new DownloadStorageFull();
+            }
+        }
+        Page page = tryCachedPage(normalized);
+        if (page == null) {
+            try {
+                page = readOriginal(normalized, null).toPage(isHub(normalized));
+            } catch (IOException originalFailure) {
+                WikiDataSource.checkInterrupted();
+                if (WikiHubRoute.isTalesListing(normalized)) {
+                    throw originalFailure;
+                }
+                try {
+                    page = fetchPage(normalized);
+                } catch (IOException lookupFailure) {
+                    lookupFailure.addSuppressed(originalFailure);
+                    throw lookupFailure;
+                }
+            }
+        } else if (page.hasIncompleteSnapshot()) {
+            page = fetchPage(normalized);
+        }
+        if (page.hasIncompleteSnapshot()) {
+            throw new IOException("The complete Wiki page is not available for download");
+        }
+        Entry entry = new Entry(normalized, normalized, page.title(), page.creator(), null,
+                page.html(), page.original(), page.hub());
+        writeCache(file, writer -> {
+            writeFields(writer, entry);
+            return null;
+        }, true);
+        return new Downloaded(page, Files.size(file));
+    }
+
+    long downloadStorageBytes() throws IOException {
+        synchronized (DOWNLOAD_STORAGE) {
+            return downloadedBytes(directory.resolve("downloads"));
+        }
     }
 
     private Page fetchPage(String normalized, boolean originalFirst) throws IOException {
@@ -224,12 +306,16 @@ final class WikiRepository {
     }
 
     private Page fetchOriginal(String normalized, String previousCreator) throws IOException {
+        return saveArticle(readOriginal(normalized, previousCreator));
+    }
+
+    private static Entry readOriginal(String normalized, String previousCreator) throws IOException {
         WikiPageFallback.Article article = WikiPageFallback.fetch(normalized);
         if (article.html().length() > MAX_HTML_CHARS) {
             throw new IOException("SCP Wiki article is too large");
         }
-        return saveArticle(new Entry(normalized, normalized, article.title(), first(article.creator(), previousCreator),
-                null, article.html(), true));
+        return new Entry(normalized, normalized, article.title(), first(article.creator(), previousCreator),
+                null, article.html(), true, false);
     }
 
     private static IOException rememberFailure(IOException previous, IOException failure) {
@@ -331,7 +417,7 @@ final class WikiRepository {
                 if (content != null && content.html() != null) {
                     return new Entry(metadata.key(), metadata.slug(),
                             first(content.title(), metadata.title()),
-                            first(content.creator(), metadata.creator()), null, content.html(), false);
+                             first(content.creator(), metadata.creator()), null, content.html(), false, false);
                 }
                 break;
             }
@@ -342,11 +428,11 @@ final class WikiRepository {
     }
 
     private record Entry(String key, String slug, String title, String creator,
-                         String contentFile, String html, boolean original) {
+                         String contentFile, String html, boolean original, boolean savedHub) {
         Page toPage(boolean hub) {
             // Use the canonical HTTPS origin for WebView-relative article URLs.
             return new Page(slug, first(title, slug), WikiDataSource.WIKI + slug,
-                    first(creator, ""), html, hub, original);
+                    first(creator, ""), html, hub || savedHub, original);
         }
     }
 
@@ -368,6 +454,7 @@ final class WikiRepository {
         String contentFile = null;
         String html = null;
         boolean original = false;
+        boolean savedHub = false;
         reader.beginObject();
         while (reader.hasNext()) {
             switch (reader.nextName()) {
@@ -378,13 +465,8 @@ final class WikiRepository {
                 case "created_by" -> createdBy = readString(reader);
                 case "content_file" -> contentFile = readString(reader);
                 case "raw_content" -> html = readString(reader);
-                case "_scipnet_original" -> {
-                    if (localArticle && reader.peek() == JsonToken.BOOLEAN) {
-                        original = reader.nextBoolean();
-                    } else {
-                        reader.skipValue();
-                    }
-                }
+                case "_scipnet_original" -> original = readCacheFlag(reader, localArticle);
+                case "_scipnet_hub" -> savedHub = readCacheFlag(reader, localArticle);
                 default -> reader.skipValue();
             }
         }
@@ -399,7 +481,7 @@ final class WikiRepository {
         if (html != null && (html.isEmpty() || html.length() > MAX_HTML_CHARS)) {
             html = null;
         }
-        return new Entry(key, slug, title, first(creator, createdBy), contentFile, html, original);
+        return new Entry(key, slug, title, first(creator, createdBy), contentFile, html, original, savedHub);
     }
 
     private static String slugFromUrl(String url) {
@@ -428,7 +510,7 @@ final class WikiRepository {
         return SLUG.matcher(normalized).matches() ? normalized : null;
     }
 
-    private static String normalizePageTarget(String value) {
+    static String normalizePageTarget(String value) {
         return WikiHubRoute.isTalesListing(value) ? value : normalizeSlug(value);
     }
 
@@ -446,6 +528,14 @@ final class WikiRepository {
         }
         reader.skipValue();
         return null;
+    }
+
+    private static boolean readCacheFlag(JsonReader reader, boolean localArticle) throws IOException {
+        if (localArticle && reader.peek() == JsonToken.BOOLEAN) {
+            return reader.nextBoolean();
+        }
+        reader.skipValue();
+        return false;
     }
 
     private static void endDocument(JsonReader reader) throws IOException {
@@ -470,6 +560,9 @@ final class WikiRepository {
         if (entry.original()) {
             writer.name("_scipnet_original").value(true);
         }
+        if (entry.savedHub()) {
+            writer.name("_scipnet_hub").value(true);
+        }
         writer.endObject();
     }
 
@@ -486,6 +579,10 @@ final class WikiRepository {
     private Path articleFile(String slug) {
         // Listing routes have multiple segments; @ is outside both slug and tag syntax.
         return directory.resolve("articles").resolve(slug.replace('/', '@') + ".json");
+    }
+
+    private Path downloadFile(String slug) {
+        return directory.resolve("downloads").resolve(slug.replace('/', '@') + ".json");
     }
 
     private Page tryCachedPage(String slug) {
@@ -514,6 +611,10 @@ final class WikiRepository {
     }
 
     private static <T> T writeCache(Path file, CacheWriter<T> action) throws IOException {
+        return writeCache(file, action, false);
+    }
+
+    private static <T> T writeCache(Path file, CacheWriter<T> action, boolean download) throws IOException {
         Files.createDirectories(file.getParent());
         Path staging = Files.createTempFile(file.getParent(), file.getFileName() + ".", ".new");
         try {
@@ -525,10 +626,46 @@ final class WikiRepository {
                 writer.flush();
                 stream.getFD().sync();
             }
-            Files.move(staging, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            if (download) {
+                commitDownload(staging, file);
+            } else {
+                Files.move(staging, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            }
             return result;
         } finally {
             Files.deleteIfExists(staging);
         }
+    }
+
+    private static void commitDownload(Path staging, Path file) throws IOException {
+        synchronized (DOWNLOAD_STORAGE) {
+            WikiDataSource.checkInterrupted();
+            Path folder = file.getParent();
+            long used = downloadedBytes(folder);
+            long previous = Files.exists(file) ? Files.size(file) : 0;
+            long total = used - previous + Files.size(staging);
+            if (total > MAX_DOWNLOAD_BYTES) {
+                throw new DownloadStorageFull();
+            }
+            Files.move(staging, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            DOWNLOAD_BYTES.put(folder, total);
+        }
+    }
+
+    private static long downloadedBytes(Path folder) throws IOException {
+        Long known = DOWNLOAD_BYTES.get(folder);
+        if (known != null) {
+            return known;
+        }
+        long bytes = 0;
+        if (Files.isDirectory(folder)) {
+            try (DirectoryStream<Path> files = Files.newDirectoryStream(folder, "*.json")) {
+                for (Path file : files) {
+                    bytes += Files.size(file);
+                }
+            }
+        }
+        DOWNLOAD_BYTES.put(folder, bytes);
+        return bytes;
     }
 }

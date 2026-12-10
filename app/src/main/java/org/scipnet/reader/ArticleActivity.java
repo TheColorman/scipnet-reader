@@ -14,6 +14,7 @@ import android.view.MenuItem;
 import android.view.View;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.Toolbar;
@@ -47,6 +48,7 @@ public final class ArticleActivity extends Activity {
     private WebView webView;
     private Toolbar toolbar;
     private MenuItem credits;
+    private MenuItem download;
     private MenuItem markAsRead;
     private String slug;
     private String fragment;
@@ -212,6 +214,11 @@ public final class ArticleActivity extends Activity {
             showCredits();
             return true;
         });
+        download = menu.add(R.string.download_article).setEnabled(false);
+        download.setOnMenuItemClickListener(item -> {
+            showDownloadDialog();
+            return true;
+        });
         markAsRead = menu.add(R.string.mark_as_read).setVisible(false);
         markAsRead.setOnMenuItemClickListener(item -> {
             saveReadingHistory(true, true);
@@ -311,6 +318,7 @@ public final class ArticleActivity extends Activity {
         toolbar.setTitle(loaded.title());
         setTitle(loaded.title());
         credits.setEnabled(true);
+        download.setEnabled(true);
         applyTextSize();
         renderer.show(loaded.slug(), sourceUrl, loaded.html(), fragment, restoredScrollY,
                 loaded.hub() ? null : warning -> {
@@ -403,6 +411,45 @@ public final class ArticleActivity extends Activity {
         findViewById(R.id.retry_page).setVisibility(View.VISIBLE);
         findViewById(R.id.open_source).setVisibility(View.VISIBLE);
         ((TextView) findViewById(R.id.page_status)).setText(R.string.page_unavailable);
+    }
+
+    private void showDownloadDialog() {
+        WikiRepository.Page article = page;
+        if (article == null) {
+            return;
+        }
+        View controls = getLayoutInflater().inflate(R.layout.download_article, null);
+        EditText depth = controls.findViewById(R.id.download_depth);
+        depth.setText(Integer.toString(DownloadSettings.read(this).depth()));
+        ((TextView) controls.findViewById(R.id.download_depth_label)).setText(
+                getString(R.string.download_depth_label, DownloadSettings.MAX_DEPTH));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.download_article_title)
+                .setView(controls)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.download_article, null)
+                .show();
+        Button submit = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        submit.setOnClickListener(view -> {
+            int requested;
+            try {
+                requested = Integer.parseInt(depth.getText().toString());
+                if (requested < 0 || requested > DownloadSettings.MAX_DEPTH) {
+                    throw new NumberFormatException();
+                }
+            } catch (NumberFormatException invalid) {
+                depth.setError(getString(R.string.download_depth_error, DownloadSettings.MAX_DEPTH));
+                return;
+            }
+            submit.setEnabled(false);
+            Downloads.enqueue(this, article.slug(), article.title(), requested, accepted -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    dialog.dismiss();
+                    Toast.makeText(this, accepted ? R.string.download_added : R.string.download_not_added,
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
     }
 
     private void showCredits() {
