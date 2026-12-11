@@ -27,7 +27,11 @@ import java.util.regex.Pattern;
 
 /** Blocking access to Wiki articles and the durable, app-private offline copy. */
 final class WikiRepository {
-    record Page(String slug, String title, String url, String creator, String html, boolean hub, boolean original) {
+    record Page(String slug, String title, String url, String creator, String html,
+                boolean hub, boolean original, boolean profile, boolean profileKnown) {
+        Page(String slug, String title, String url, String creator, String html, boolean hub, boolean original) {
+            this(slug, title, url, creator, html, hub, original, false, false);
+        }
         boolean hasIncompleteSnapshot() {
             return !original && ORIGINAL_FIRST.equals(slug);
         }
@@ -44,7 +48,7 @@ final class WikiRepository {
     private static final List<String> FEATURED = List.of(
             "scp-series", "scp-series-2", "scp-series-3", "scp-series-4", "scp-series-5",
             "scp-series-6", "scp-series-7", "scp-series-8", "scp-series-9", "scp-series-10",
-            "lost-scp-series", "top-rated-pages-this-month", "foundation-tales", "series-archive", "canon-hub",
+            "lost-scp-series", "top-rated-pages-this-month", "top-rated-pages", "foundation-tales", "series-archive", "canon-hub",
             "goi-formats");
     private static final Pattern SLUG = Pattern.compile("[a-z0-9][a-z0-9_:-]{0,199}");
     private static final Pattern RELATIVE_JSON =
@@ -73,6 +77,10 @@ final class WikiRepository {
             Page page = pages.get(slug);
             if (page != null) {
                 result.add(page);
+            } else if ("top-rated-pages".equals(slug)) {
+                // This live listing is absent from the Data API hub feed.
+                result.add(new Page(slug, "Top Rated Pages of All Time", WikiDataSource.WIKI + slug,
+                        "", "", true, true));
             }
         }
         return Collections.unmodifiableList(result);
@@ -141,7 +149,7 @@ final class WikiRepository {
         try {
             return readLocalArticle(normalized, articleFile(normalized));
         } catch (NoSuchFileException e) {
-            return WikiHubRoute.isTalesListing(normalized) ? null : readHubs(normalized::equals).get(normalized);
+            return WikiHubRoute.isListing(normalized) ? null : readHubs(normalized::equals).get(normalized);
         }
     }
 
@@ -172,7 +180,8 @@ final class WikiRepository {
         if (normalized == null) {
             throw new IOException("Invalid page slug");
         }
-        if (WikiHubRoute.isTalesListing(normalized)) {
+        if (WikiHubRoute.isListing(normalized) || "top-rated-pages".equals(normalized)
+                || "highest-rated-scps".equals(normalized)) {
             Page cached = tryCachedPage(normalized);
             return cached != null ? cached : fetchOriginal(normalized, null);
         }
@@ -185,14 +194,17 @@ final class WikiRepository {
     }
 
     /** Gives a queued download its own durable article entry, including hubs normally held in the catalog. */
-    Downloaded downloadPage(String target) throws IOException {
+    Downloaded downloadPage(String target, boolean nested) throws IOException {
         String normalized = normalizePageTarget(target);
         if (normalized == null) {
             throw new IOException("Invalid download target");
         }
         Path file = downloadFile(normalized);
         Page previous = readDownload(normalized);
-        if (previous != null) {
+        if (previous != null && (!nested || previous.profileKnown())) {
+            if (nested && previous.profile()) {
+                return null;
+            }
             return new Downloaded(previous, Files.size(file));
         }
         synchronized (DOWNLOAD_STORAGE) {
@@ -201,12 +213,17 @@ final class WikiRepository {
             }
         }
         Page page = tryCachedPage(normalized);
+        if (nested && page != null && !page.profileKnown()) {
+            // Older caches predate profile classification. Resolve tags before
+            // following an unmarked body link, rather than treating unknown as a tale.
+            page = readOriginal(normalized, page.creator()).toPage(isHub(normalized));
+        }
         if (page == null) {
             try {
                 page = readOriginal(normalized, null).toPage(isHub(normalized));
             } catch (IOException originalFailure) {
                 WikiDataSource.checkInterrupted();
-                if (WikiHubRoute.isTalesListing(normalized)) {
+                if (WikiHubRoute.isListing(normalized)) {
                     throw originalFailure;
                 }
                 try {
@@ -222,8 +239,11 @@ final class WikiRepository {
         if (page.hasIncompleteSnapshot()) {
             throw new IOException("The complete Wiki page is not available for download");
         }
+        if (nested && page.profile()) {
+            return null;
+        }
         Entry entry = new Entry(normalized, normalized, page.title(), page.creator(), null,
-                page.html(), page.original(), page.hub());
+                page.html(), page.original(), page.hub(), page.profile(), page.profileKnown());
         writeCache(file, writer -> {
             writeFields(writer, entry);
             return null;
@@ -315,7 +335,7 @@ final class WikiRepository {
             throw new IOException("SCP Wiki article is too large");
         }
         return new Entry(normalized, normalized, article.title(), first(article.creator(), previousCreator),
-                null, article.html(), true, false);
+                null, article.html(), true, false, article.profile(), true);
     }
 
     private static IOException rememberFailure(IOException previous, IOException failure) {
@@ -417,7 +437,8 @@ final class WikiRepository {
                 if (content != null && content.html() != null) {
                     return new Entry(metadata.key(), metadata.slug(),
                             first(content.title(), metadata.title()),
-                             first(content.creator(), metadata.creator()), null, content.html(), false, false);
+                              first(content.creator(), metadata.creator()), null, content.html(), false, false,
+                              content.profile() || metadata.profile(), content.profileKnown() || metadata.profileKnown());
                 }
                 break;
             }
@@ -428,11 +449,12 @@ final class WikiRepository {
     }
 
     private record Entry(String key, String slug, String title, String creator,
-                         String contentFile, String html, boolean original, boolean savedHub) {
+                         String contentFile, String html, boolean original, boolean savedHub,
+                         boolean profile, boolean profileKnown) {
         Page toPage(boolean hub) {
             // Use the canonical HTTPS origin for WebView-relative article URLs.
             return new Page(slug, first(title, slug), WikiDataSource.WIKI + slug,
-                    first(creator, ""), html, hub || savedHub, original);
+                    first(creator, ""), html, hub || savedHub, original, profile, profileKnown);
         }
     }
 
@@ -455,6 +477,8 @@ final class WikiRepository {
         String html = null;
         boolean original = false;
         boolean savedHub = false;
+        boolean profile = false;
+        boolean profileKnown = false;
         reader.beginObject();
         while (reader.hasNext()) {
             switch (reader.nextName()) {
@@ -467,6 +491,27 @@ final class WikiRepository {
                 case "raw_content" -> html = readString(reader);
                 case "_scipnet_original" -> original = readCacheFlag(reader, localArticle);
                 case "_scipnet_hub" -> savedHub = readCacheFlag(reader, localArticle);
+                case "_scipnet_profile" -> {
+                    if (reader.peek() == JsonToken.BOOLEAN) {
+                        profile |= reader.nextBoolean();
+                        profileKnown = true;
+                    } else {
+                        reader.skipValue();
+                    }
+                }
+                case "tags" -> {
+                    if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                        profileKnown = true;
+                        reader.beginArray();
+                        while (reader.hasNext()) {
+                            String tag = readString(reader);
+                            profile |= "author".equals(tag) || "artist".equals(tag);
+                        }
+                        reader.endArray();
+                    } else {
+                        reader.skipValue();
+                    }
+                }
                 default -> reader.skipValue();
             }
         }
@@ -481,7 +526,8 @@ final class WikiRepository {
         if (html != null && (html.isEmpty() || html.length() > MAX_HTML_CHARS)) {
             html = null;
         }
-        return new Entry(key, slug, title, first(creator, createdBy), contentFile, html, original, savedHub);
+        return new Entry(key, slug, title, first(creator, createdBy), contentFile, html,
+                original, savedHub, profile, profileKnown);
     }
 
     private static String slugFromUrl(String url) {
@@ -511,11 +557,11 @@ final class WikiRepository {
     }
 
     static String normalizePageTarget(String value) {
-        return WikiHubRoute.isTalesListing(value) ? value : normalizeSlug(value);
+        return WikiHubRoute.isListing(value) ? value : normalizeSlug(value);
     }
 
     private static boolean isHub(String slug) {
-        return FEATURED.contains(slug) || WikiHubRoute.isTalesListing(slug);
+        return FEATURED.contains(slug) || WikiHubRoute.isListing(slug) || "highest-rated-scps".equals(slug);
     }
 
     private static String first(String value, String fallback) {
@@ -562,6 +608,9 @@ final class WikiRepository {
         }
         if (entry.savedHub()) {
             writer.name("_scipnet_hub").value(true);
+        }
+        if (entry.profileKnown()) {
+            writer.name("_scipnet_profile").value(entry.profile());
         }
         writer.endObject();
     }

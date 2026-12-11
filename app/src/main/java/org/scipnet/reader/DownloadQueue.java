@@ -169,7 +169,7 @@ final class DownloadQueue extends SQLiteOpenHelper {
         return null;
     }
 
-    void finish(Task task, Saved saved, List<String> links, boolean assetsComplete, boolean storageFull) {
+    void finish(Task task, Saved saved, List<String> links, boolean assetsComplete, boolean storageFull, boolean skipped) {
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try {
@@ -183,7 +183,7 @@ final class DownloadQueue extends SQLiteOpenHelper {
             }
             // A completed worker can still contribute its saved article after cancellation.
             if (progress.state() != Downloads.State.CANCELLED) {
-                finishTask(database, task, progress, saved, links, assetsComplete, storageFull, now);
+                finishTask(database, task, progress, saved, links, assetsComplete, storageFull, skipped, now);
             }
             database.setTransactionSuccessful();
         } finally {
@@ -212,7 +212,8 @@ final class DownloadQueue extends SQLiteOpenHelper {
     }
 
     private static void finishTask(SQLiteDatabase database, Task task, Progress progress, Saved saved,
-                                   List<String> links, boolean assetsComplete, boolean storageFull, long now) {
+                                   List<String> links, boolean assetsComplete, boolean storageFull,
+                                   boolean skipped, long now) {
         database.execSQL("UPDATE tasks SET state = 'DONE' WHERE job_id = ? AND slug = ?",
                 new Object[]{task.jobId(), task.slug()});
 
@@ -227,7 +228,7 @@ final class DownloadQueue extends SQLiteOpenHelper {
 
         int savedCount = progress.saved() + (saved == null ? 0 : 1);
         // A saved article with missing assets counts as both saved and incomplete.
-        int failedCount = progress.failed() + (saved == null || !assetsComplete ? 1 : 0);
+        int failedCount = progress.failed() + (!skipped && (saved == null || !assetsComplete) ? 1 : 0);
         Downloads.State state = Downloads.State.RUNNING;
         if (pending == 0) {
             if (savedCount == 0) {

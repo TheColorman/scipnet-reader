@@ -46,6 +46,7 @@ final class Downloads {
     private boolean startingService;
     private boolean recovered;
     private boolean paused;
+    private final Set<Long> notifiedJobs = new HashSet<>();
 
     private Downloads(Context context) {
         this.context = context;
@@ -121,6 +122,7 @@ final class Downloads {
         Downloads downloads = get(context);
         downloads.post(() -> {
             downloads.queue.cancel(id);
+            downloads.notifyFinished(id);
             for (Worker worker : downloads.active) {
                 if (worker != null && worker.task.jobId() == id) {
                     worker.stop(Stop.CANCEL);
@@ -265,6 +267,13 @@ final class Downloads {
             scheduleRecovery();
             return;
         }
+        if (service != null && queue.hasWork()) {
+            DownloadService current = service;
+            List<Job> jobs = queue.snapshot(0).jobs();
+            boolean connected = online();
+            boolean isPaused = paused;
+            context.getMainExecutor().execute(() -> current.update(jobs, connected, isPaused));
+        }
         if (paused || !queue.hasWork()) {
             if (running == 0) {
                 stopServiceIfIdle();
@@ -308,15 +317,19 @@ final class Downloads {
         List<String> links = List.of();
         boolean assetsComplete = false;
         boolean storageFull = false;
+        boolean skipped = false;
         try {
             if (worker.start()) {
-                WikiRepository.Downloaded stored = repository.downloadPage(worker.task.slug());
-                WikiRepository.Page page = stored.page();
-                saved = new DownloadQueue.Saved(page.slug(), page.title(), stored.bytes());
-                boolean follow = worker.task.distance() < worker.task.maxDepth();
-                WikiOfflineAssets.Result offline = assets.download(page, follow);
-                links = follow ? normalizedLinks(offline.links()) : List.of();
-                assetsComplete = offline.assetsComplete();
+                WikiRepository.Downloaded stored = repository.downloadPage(worker.task.slug(), worker.task.distance() > 0);
+                skipped = stored == null;
+                if (!skipped) {
+                    WikiRepository.Page page = stored.page();
+                    saved = new DownloadQueue.Saved(page.slug(), page.title(), stored.bytes());
+                    boolean follow = worker.task.distance() < worker.task.maxDepth();
+                    WikiOfflineAssets.Result offline = assets.download(page, follow);
+                    links = follow ? normalizedLinks(offline.links()) : List.of();
+                    assetsComplete = offline.assetsComplete();
+                }
             }
         } catch (WikiRepository.DownloadStorageFull quota) {
             storageFull = true;
@@ -331,7 +344,8 @@ final class Downloads {
             List<String> targets = links;
             boolean complete = assetsComplete;
             boolean limited = storageFull;
-            post(() -> finish(worker, result, targets, complete, limited));
+            boolean ignored = skipped;
+            post(() -> finish(worker, result, targets, complete, limited, ignored));
         }
     }
 
@@ -347,20 +361,31 @@ final class Downloads {
     }
 
     private void finish(Worker worker, DownloadQueue.Saved saved, List<String> links, boolean assetsComplete,
-                        boolean storageFull) {
+                        boolean storageFull, boolean skipped) {
         active[worker.slot] = null;
         lastFinished[worker.slot] = SystemClock.elapsedRealtime();
         try {
             if (worker.reason() == Stop.PAUSE) {
                 queue.retry(worker.task, saved);
             } else {
-                queue.finish(worker.task, saved, links, assetsComplete, storageFull);
+                queue.finish(worker.task, saved, links, assetsComplete, storageFull, skipped);
+                notifyFinished(worker.task.jobId());
             }
         } catch (RuntimeException failedWrite) {
             recovered = false;
             throw failedWrite;
         } finally {
             dispatch();
+        }
+    }
+
+    private void notifyFinished(long id) {
+        for (Job job : queue.snapshot(0).jobs()) {
+            if (job.id() == id && job.state() != State.RUNNING && job.state() != State.QUEUED
+                    && notifiedJobs.add(id)) {
+                context.getMainExecutor().execute(() -> DownloadService.finished(context, job));
+                break;
+            }
         }
     }
 

@@ -45,7 +45,7 @@ final class WikiDataSource implements AutoCloseable {
 
     static WikiDataSource openWikiPage(String path) throws IOException {
         // Only fetch public articles and supported listing routes from the canonical Wiki.
-        if (!WikiHubRoute.isTalesListing(path) && (path == null || path.length() > 200
+        if (!WikiHubRoute.isListing(path) && (path == null || path.length() > 200
                 || !WIKI_PAGE_SLUG.matcher(path).matches()
                 || path.startsWith("system:") || path.startsWith("forum:") || path.startsWith("random:"))) {
             throw new IOException("Invalid canonical Wiki page path");

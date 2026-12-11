@@ -1,11 +1,13 @@
 package org.scipnet.reader;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Uri;
@@ -68,6 +70,9 @@ public final class ArticleActivity extends Activity {
     private boolean completionQueued;
     private boolean read;
     private boolean checkingBeforeExit;
+    private String pendingDownloadSlug;
+    private String pendingDownloadTitle;
+    private int pendingDownloadDepth;
 
     static Intent intent(Context context, String slug, String title) {
         return new Intent(context, ArticleActivity.class)
@@ -81,6 +86,11 @@ public final class ArticleActivity extends Activity {
         textSize = getSharedPreferences("reader", MODE_PRIVATE).getInt(TEXT_SIZE, DEFAULT_SIZE);
         restoredScrollY = savedInstanceState == null ? -1 : savedInstanceState.getInt(SCROLL_Y, -1);
         openedAt = savedInstanceState == null ? System.currentTimeMillis() : savedInstanceState.getLong(OPENED_AT);
+        if (savedInstanceState != null) {
+            pendingDownloadSlug = savedInstanceState.getString("download_slug");
+            pendingDownloadTitle = savedInstanceState.getString("download_title");
+            pendingDownloadDepth = savedInstanceState.getInt("download_depth");
+        }
         slug = getIntent().getStringExtra(EXTRA_SLUG);
         fragment = getIntent().getStringExtra(EXTRA_FRAGMENT);
         if (!isPageTarget(slug)) {
@@ -88,7 +98,7 @@ public final class ArticleActivity extends Activity {
             return;
         }
 
-        sourceUrl = WikiHubRoute.isTalesListing(slug) ? WikiDataSource.WIKI + slug
+        sourceUrl = WikiHubRoute.isListing(slug) ? WikiDataSource.WIKI + slug
                 : new Uri.Builder().scheme("https").authority("scp-wiki.wikidot.com")
                         .appendPath(slug).build().toString();
         repository = new WikiRepository(this);
@@ -153,6 +163,9 @@ public final class ArticleActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putLong(OPENED_AT, openedAt);
+        state.putString("download_slug", pendingDownloadSlug);
+        state.putString("download_title", pendingDownloadTitle);
+        state.putInt("download_depth", pendingDownloadDepth);
         if (webView != null) {
             state.putInt(SCROLL_Y, page == null ? restoredScrollY : webView.getScrollY());
         }
@@ -444,14 +457,38 @@ public final class ArticleActivity extends Activity {
                 depth.setError(getString(R.string.download_depth_error, DownloadSettings.MAX_DEPTH));
                 return;
             }
-            submit.setEnabled(false);
-            Downloads.enqueue(this, article.slug(), article.title(), requested, accepted -> {
-                if (!isFinishing() && !isDestroyed()) {
-                    dialog.dismiss();
-                    Toast.makeText(this, accepted ? R.string.download_added : R.string.download_not_added,
-                            Toast.LENGTH_SHORT).show();
-                }
-            });
+            dialog.dismiss();
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    && !getSharedPreferences("reader", MODE_PRIVATE).getBoolean("asked_notifications", false)) {
+                pendingDownloadSlug = article.slug();
+                pendingDownloadTitle = article.title();
+                pendingDownloadDepth = requested;
+                getSharedPreferences("reader", MODE_PRIVATE).edit().putBoolean("asked_notifications", true).apply();
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+                return;
+            }
+            queueDownload(article.slug(), article.title(), requested);
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == 7 && pendingDownloadSlug != null) {
+            String target = pendingDownloadSlug;
+            pendingDownloadSlug = null;
+            // Permission controls visibility, not whether the requested download is allowed.
+            queueDownload(target, pendingDownloadTitle, pendingDownloadDepth);
+        }
+    }
+
+    private void queueDownload(String slug, String title, int depth) {
+        Downloads.enqueue(this, slug, title, depth, accepted -> {
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this, accepted ? R.string.download_added : R.string.download_not_added,
+                        Toast.LENGTH_SHORT).show();
+            }
         });
     }
 
@@ -539,7 +576,7 @@ public final class ArticleActivity extends Activity {
     }
 
     private static boolean isPageTarget(String value) {
-        return WikiHubRoute.isTalesListing(value) || (value != null && value.length() <= 255
+        return WikiHubRoute.isListing(value) || (value != null && value.length() <= 255
                 && value.matches("[\\p{L}\\p{N}][\\p{L}\\p{N}:_+.\\-]*"));
     }
 }

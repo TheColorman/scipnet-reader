@@ -11,7 +11,7 @@ import java.io.InputStream;
 
 /** Extracts an article without importing the surrounding Wiki site or following its links. */
 final class WikiPageFallback {
-    record Article(String title, String creator, String html) {}
+    record Article(String title, String creator, String html, boolean profile) {}
 
     static Article fetch(String slug) throws IOException {
         try (WikiDataSource source = WikiDataSource.openWikiPage(slug);
@@ -38,7 +38,9 @@ final class WikiPageFallback {
         }
         // Keep the content wrapper and relative links for the existing isolated renderer.
         page.outputSettings().prettyPrint(false);
-        return new Article(title == null ? null : title.text(), creator, content.outerHtml());
+        boolean profile = page.select("#main-content .page-tags a").stream()
+                .anyMatch(tag -> "author".equals(tag.text()) || "artist".equals(tag.text()));
+        return new Article(title == null ? null : title.text(), creator, content.outerHtml(), profile);
     }
 
     private static String creditedAuthor(Element content) {

@@ -10,6 +10,19 @@ import static org.junit.Assert.assertTrue;
 
 public class WikiPageFallbackTest {
     @Test
+    public void recognizesArtistAndAuthorPageTagsRatherThanWordsInTheStory() throws Exception {
+        for (String tag : java.util.List.of("author", "artist", "tale")) {
+            var article = WikiPageFallback.extract(Jsoup.parse("""
+                    <div id="main-content"><div id="page-title">Title</div>
+                    <div id="page-content"><p>The artist is an author.</p></div>
+                    <div class="page-tags"><span><a href="/system:page-tags/tag/%s">%s</a></span></div>
+                    </div>
+                    """.formatted(tag, tag)));
+            assertEquals(!"tale".equals(tag), article.profile());
+        }
+    }
+
+    @Test
     public void preservesAuthorAndTranslatorCreditsOnTranslatedPages() throws Exception {
         var article = extract("""
                 <p><strong>Author:</strong> <span class="printuser">Original author</span>

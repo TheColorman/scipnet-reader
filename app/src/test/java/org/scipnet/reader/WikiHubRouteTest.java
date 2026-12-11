@@ -29,6 +29,19 @@ public class WikiHubRouteTest {
     }
 
     @Test
+    public void ranksPagesWithOnlyKnownPaginationParameters() {
+        assertTrue(WikiHubRoute.isListing("top-rated-pages/p/2"));
+        assertTrue(WikiHubRoute.isListing("highest-rated-scps/p/96"));
+        assertTrue(WikiHubRoute.isListing("top-rated-pages-this-month/scp_p/3"));
+        assertTrue(WikiHubRoute.isListing("top-rated-pages-this-month/tale_p/2"));
+        for (String invalid : List.of("top-rated-pages/p/0", "top-rated-pages/p/2?x=3",
+                "top-rated-pages/edit/true", "top-rated-pages-this-month/unknown_p/2",
+                "https://example.com/top-rated-pages/p/2")) {
+            assertFalse(WikiHubRoute.isListing(invalid));
+        }
+    }
+
+    @Test
     public void routesTalesLinksAndFragmentsInsideTheReader() {
         WikiDocument doc = new WikiDocument("foundation-tales", WikiDataSource.WIKI + "foundation-tales", """
                 <a id="filter" href="/%s">Afterlife</a>

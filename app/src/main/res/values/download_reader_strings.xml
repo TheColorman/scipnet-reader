@@ -10,4 +10,12 @@
     <string name="download_not_added">Could not queue this download. It may already be queued or the queue may be full.</string>
     <string name="download_notification_title">Downloading Wiki pages</string>
     <string name="download_notification_text">Open SCiPNET Reader to view progress.</string>
+    <string name="download_notification_progress">%1$d saved · %2$d pending</string>
+    <string name="download_notification_offline">Waiting for a connection</string>
+    <string name="download_notification_paused">Downloads paused</string>
+    <string name="download_notification_complete">Downloaded: %1$s</string>
+    <string name="download_notification_cancelled">Cancelled: %1$s</string>
+    <string name="download_notification_failed">Download failed: %1$s</string>
+    <string name="download_notification_partial">Partially downloaded: %1$s</string>
+    <string name="download_notification_result">%1$d pages saved · %2$d with issues</string>
 </resources>
