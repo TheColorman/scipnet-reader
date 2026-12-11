@@ -3,21 +3,36 @@
 An offline-capable Android reader for the SCP Wiki, using the
 [SCP Data API](https://scp-data.tedivm.com/).
 
-## Run on Linux
+## Build and run on Linux
 
-The emulator launcher targets `x86_64-linux` and requires Nix with `nix-command` and
+The APK build and emulator launcher target `x86_64-linux` and require Nix with `nix-command` and
 `flakes` enabled. For the graphical emulator, use a desktop session with access
 to `/dev/kvm`. The flake builds the SDK with Google's
 [Android SDK license](https://developer.android.com/studio/terms) accepted. The
-first build downloads the SDK, emulator image, and Gradle dependencies.
+first build downloads the SDK and pinned Gradle dependencies. The emulator image
+is downloaded only when running the emulator.
 
 From the root of your checkout:
 
 ```sh
-nix run
+nix build
+adb install -r result/scipnet-reader.apk
 ```
 
-This is also available as `nix run .#demo`. It builds the debug APK from your
+`nix build` produces `result/scipnet-reader.apk`, a signed debug APK for Android
+11 or newer. It builds in the Nix sandbox without a local Gradle cache or network
+access; dependencies are fetched separately using the hashes in
+`nix/pkgs/scipnet-reader/deps.json`. Builds use a fixed **public, development-only**
+debug signing key, never a production signing identity. An installation signed
+with a different debug key must be uninstalled before installing this APK.
+
+To build, install, and launch the app on its emulator:
+
+```sh
+nix run .#emulator
+```
+
+This is also available as `nix run .#demo`. It builds the same APK from your
 current checkout, creates or reuses the `scipnet-api35` virtual device, and
 installs and opens the app there. It does not install to a connected phone.
 Close the emulator window or press Ctrl+C to stop an emulator started by the
@@ -28,14 +43,14 @@ launcher. An already-running emulator stays open.
 To start just the emulator (without building the app):
 
 ```sh
-nix run .#emulator
+nix run .#emulator-only
 ```
 
 Run `nix run .#demo` from a second terminal to install on that emulator.
 Both commands honor `ANDROID_AVD_HOME` if you keep virtual devices in a custom
 directory.
 
-To build the APK without starting an emulator:
+For an iterative, non-sandboxed development build:
 
 ```sh
 nix develop --command gradle :app:assembleDebug
@@ -43,12 +58,29 @@ nix develop --command gradle :app:assembleDebug
 
 The output is `app/build/outputs/apk/debug/app-debug.apk`.
 
+### Updating pinned Gradle dependencies
+
+After changing Gradle dependencies, regenerate the Nix dependency lock from the
+checkout root (this step requires network access):
+
+```sh
+nix build .#scipnet-reader.mitmCache.updateScript -o update-gradle-deps
+./update-gradle-deps
+nix build
+nix flake check
+```
+
+The updater uses Bubblewrap for isolation; on systems without user namespaces,
+run it with `USE_BWRAP=0 ./update-gradle-deps`. Commit the updated `deps.json`.
+
 ## Browse and read
 
 - Home shows the saved catalog and refreshes it when connected.
   The numbered series, Lost SCP Series, Top Rated, Tales, and other hubs come
-  from the API's daily snapshots.
-  Search is a placeholder for now.
+  from the API's daily snapshots. All-time rankings use the canonical Wiki
+  ranking, fetched live and cached for offline use.
+- Search matches article numbers, titles, and authors, including series aliases.
+  The initial metadata index requires a connection and is saved for offline search.
 - Opening an uncached article may take a moment: the API publishes article
   bodies in batches, not as individual requests. When the API has no entry,
   the reader tries the original Wiki page. Previously opened pages and their
@@ -58,8 +90,12 @@ The output is `app/build/outputs/apk/debug/app-debug.apk`.
   **Mark as read** from the reader menu.
 - Choose **Download** from the reader menu. Depth `0` saves the current page;
   each additional level follows links to other supported SCP Wiki pages.
+  Nested downloads exclude artist/author credit links, license links, and
+  footer navigation rather than treating them as related articles.
   **Downloads** shows progress and saved pages, and **Profile** shows storage
   used and recent activity.
+  On Android 13 or newer, the first download asks for notification permission.
+  Progress and completion notifications open **Downloads** when tapped.
   **Profile → Settings** lets you change the default depth, the number of
   simultaneous page downloads, and the pause between pages per download slot.
   New installs use one slot and a one-second pause.

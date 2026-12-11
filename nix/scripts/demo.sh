@@ -1,12 +1,6 @@
 if [[ $# -ne 0 ]]; then
-    fail "Usage: nix run .#demo"
+    fail "Usage: nix run .#emulator (or .#demo)"
 fi
-
-if [[ ! -f settings.gradle || ! -f app/build.gradle ]]; then
-    fail "Run this command from the root of your SCiPNET Reader checkout."
-fi
-
-gradle :app:assembleDebug
 
 start_or_reuse_avd
 
@@ -22,7 +16,7 @@ avd_shell() {
     "
 }
 
-apk=app/build/outputs/apk/debug/app-debug.apk
+apk=$SCIPNET_APK
 apk_size=$(stat -c %s "$apk")
 avd_shell "pm install -r -S $apk_size" < "$apk"
 

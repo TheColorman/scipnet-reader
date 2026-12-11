@@ -19,10 +19,15 @@
               pkgs.gnugrep
               pkgs.util-linux
             ];
-            runtimeEnv = android.env // {
-              SCIPNET_AVD_NAME = "scipnet-api${sdk.platformVersion}";
-              SCIPNET_AVD_IMAGE = sdk.emulatorImage;
-            };
+            runtimeEnv =
+              android.env
+              // {
+                SCIPNET_AVD_NAME = "scipnet-api${sdk.platformVersion}";
+                SCIPNET_AVD_IMAGE = sdk.emulatorImage;
+              }
+              // lib.optionalAttrs (name == "scipnet-demo") {
+                SCIPNET_APK = "${config.packages.scipnet-reader}/scipnet-reader.apk";
+              };
             text = builtins.readFile ../scripts/android-avd.sh + "\n" + builtins.readFile script;
           };
         in
@@ -34,11 +39,11 @@
     in
     {
       apps = lib.optionalAttrs (config.packages ? android-sdk) {
-        default = config.apps.demo;
-        demo =
-          mkApp "scipnet-demo" "Build and launch SCiPNET Reader on its emulator" android.packages
-            ../scripts/demo.sh;
-        emulator = mkApp "scipnet-emulator" "Start the SCiPNET Reader emulator" [
+        demo = mkApp "scipnet-demo" "Build and launch SCiPNET Reader on its emulator" [
+          sdk
+        ] ../scripts/demo.sh;
+        emulator = config.apps.demo;
+        emulator-only = mkApp "scipnet-emulator" "Start the SCiPNET Reader emulator" [
           sdk
         ] ../scripts/emulator.sh;
       };
