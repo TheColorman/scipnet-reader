@@ -47,6 +47,17 @@ final class WikiDocument {
     private static final Set<String> STRIP_ATTRIBUTES = Set.of(
             "target", "ping", "download", "attributionsrc", "srcdoc", "autofocus", "nonce",
             "formaction", "formtarget", "action", "manifest", "background", "allow", "allowfullscreen");
+    // These are article-adjacent credits and navigation, not recursive reading targets.
+    // Do not exclude footnotes, collapsibles, or tabs: they can contain the article itself.
+    private static final String NON_ARTICLE_LINKS = String.join(", ",
+            ".creditRate", ".creditModule", "#u-credit-view", ".u-credit-view",
+            "#u-credit-view-button", ".licensebox", ".license-box",
+            ".authorbox", ".author-box", ".authorlink-wrapper", ".authorlink", ".author-link", ".printuser",
+            ".image-license", ".image-attribution",
+            "#footer-wikiwalk", ".footer-wikiwalk", ".footer-wikiwalk-nav",
+            "header", "nav", "footer", "#header", "#top-bar", "#side-bar",
+            "#page-title", "#breadcrumbs", "#footer", "#license-area",
+            "#page-options-container", ".page-tags", ".page-rate-widget-box", ".module-header");
 
     final String origin = "https://r-" + UUID.randomUUID() + ".scipnet.invalid";
     final String page = origin + "/article";
@@ -119,13 +130,18 @@ final class WikiDocument {
                         .text("Read the full article in your browser");
             }
         }
-        articleTargets = followLinks ? collectArticleTargets(body) : List.of();
+        articleTargets = followLinks ? collectArticleTargets(content) : List.of();
         html = bytes(result);
     }
 
-    private List<String> collectArticleTargets(Element body) {
+    private List<String> collectArticleTargets(Element content) {
         Set<String> targets = new LinkedHashSet<>();
-        for (Element anchor : body.select("a[href], area[href]")) {
+        for (Element anchor : content.select("a[href], area[href]")) {
+            // Only filter crawl candidates. Credits and their assets/links still render
+            // normally and remain available for explicit navigation by the reader.
+            if (anchor.closest(NON_ARTICLE_LINKS) != null) {
+                continue;
+            }
             Link link = link(localPath(anchor.attr("href")));
             if (link != null && link.action() == Action.ARTICLE && !slug.equals(link.destination())) {
                 targets.add(link.destination());
@@ -383,7 +399,7 @@ final class WikiDocument {
             return null;
         }
         String route = url.getRawPath().substring(1);
-        if (WikiHubRoute.isTalesListing(route)) {
+        if (WikiHubRoute.isListing(route)) {
             return route;
         }
         String candidate = path.substring(1).toLowerCase(Locale.ROOT);

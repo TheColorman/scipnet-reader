@@ -116,6 +116,35 @@ public class WikiOfflineAssetsTest {
     }
 
     @Test
+    public void pinsCreditAssetsWithoutFollowingTheirAttributionPages() throws Exception {
+        Path root = temporary.newFolder().toPath();
+        seed(root, Kind.STYLE, BASE, BASE, "text/css", "body {}");
+        seed(root, Kind.STYLE, SIGMA, SIGMA, "text/css", "body {}");
+        String creditImage = FILES + "credit.png";
+        String linkedCreditImage = FILES + "original.png";
+        seed(root, Kind.IMAGE, creditImage, creditImage, "image/png", "credit image");
+        seed(root, Kind.IMAGE, linkedCreditImage, linkedCreditImage, "image/png", "original image");
+        WikiRepository.Page page = page("""
+                <div id="page-content">
+                  <p><a href="/scp-173">Related article</a></p>
+                  <div class="licensebox">
+                    <a href="/c-dives">Author</a>
+                    <a href="/image-artist">Image artist</a>
+                    <a href="%s"><img src="%s"></a>
+                  </div>
+                </div>
+                """.formatted(linkedCreditImage, creditImage));
+
+        WikiOfflineAssets.Result result = new WikiOfflineAssets(new WikiAssetCache(root.toFile()))
+                .download(page, true);
+
+        assertTrue(result.assetsComplete());
+        assertEquals(List.of("scp-173"), result.links());
+        assertTrue(Files.isRegularFile(pinned(root).resolve(key(Kind.IMAGE, creditImage)).resolve("body")));
+        assertTrue(Files.isRegularFile(pinned(root).resolve(key(Kind.IMAGE, linkedCreditImage)).resolve("body")));
+    }
+
+    @Test
     public void pinnedCapCountsExistingFilesAndDoesNotEvictThem() throws Exception {
         Path root = temporary.newFolder().toPath();
         String oldUrl = FILES + "old.png";
