@@ -56,10 +56,19 @@ public final class MainActivity extends Activity {
             new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    runOnUiThread(() -> requestCatalog(true));
+                    runOnUiThread(() -> {
+                        requestCatalog(true);
+                        searchScreen.networkChanged();
+                    });
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    runOnUiThread(() -> searchScreen.networkChanged());
                 }
             };
     private WikiRepository repository;
+    private SearchScreen searchScreen;
     private ConnectivityManager connectivity;
     private LinearLayout catalogView;
     private TextView statusView;
@@ -106,13 +115,16 @@ public final class MainActivity extends Activity {
         profileRows = configureOfflineList(profileList);
         downloadRows = configureOfflineList(downloadsList);
 
-        navigation = findViewById(R.id.bottom_navigation);
-        navigation.setOnCheckedChangeListener((group, destination) -> showDestination(destination));
-        navigation.check(savedInstanceState == null ? R.id.nav_home
-                : savedInstanceState.getInt(DESTINATION, R.id.nav_home));
-
         repository = new WikiRepository(this);
         connectivity = getSystemService(ConnectivityManager.class);
+        searchScreen = new SearchScreen(this, this::hasNetwork);
+        navigation = findViewById(R.id.bottom_navigation);
+        navigation.setOnCheckedChangeListener((group, destination) -> showDestination(destination));
+        navigation.check(getIntent().getBooleanExtra(DownloadService.OPEN_DOWNLOADS, false) ? R.id.nav_downloads
+                : savedInstanceState == null ? R.id.nav_home
+                : savedInstanceState.getInt(DESTINATION, R.id.nav_home));
+        getIntent().removeExtra(DownloadService.OPEN_DOWNLOADS);
+
         catalogView = findViewById(R.id.catalog);
         statusView = findViewById(R.id.catalog_status);
         refreshButton = findViewById(R.id.refresh_catalog);
@@ -123,6 +135,7 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         started = true;
+        searchScreen.setActive(navigation.getCheckedRadioButtonId() == R.id.nav_search);
         Downloads.resume(this);
         refreshOfflineViews();
         if (connectivity != null) {
@@ -134,6 +147,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         started = false;
+        searchScreen.setActive(false);
         historyGeneration++;
         downloadUpdates.removeCallbacks(updateDownloads);
         if (connectivity != null) {
@@ -146,6 +160,16 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt(DESTINATION, navigation.getCheckedRadioButtonId());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent.getBooleanExtra(DownloadService.OPEN_DOWNLOADS, false)) {
+            navigation.check(R.id.nav_downloads);
+            intent.removeExtra(DownloadService.OPEN_DOWNLOADS);
+        }
     }
 
     @Override
@@ -164,6 +188,7 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(homeOnBack);
         }
         worker.shutdownNow();
+        searchScreen.close();
         super.onDestroy();
     }
 
@@ -183,6 +208,8 @@ public final class MainActivity extends Activity {
         destination.setVisibility(home ? View.GONE : View.VISIBLE);
         profileList.setVisibility(id == R.id.nav_profile ? View.VISIBLE : View.GONE);
         downloadsList.setVisibility(id == R.id.nav_downloads ? View.VISIBLE : View.GONE);
+        findViewById(R.id.search_page).setVisibility(id == R.id.nav_search ? View.VISIBLE : View.GONE);
+        searchScreen.setActive(started && id == R.id.nav_search);
         setTitle(title);
         showOfflineViews();
         refreshOfflineViews();
@@ -613,7 +640,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private static Catalog selectHubs(List<WikiRepository.Page> pages) {
+    private Catalog selectHubs(List<WikiRepository.Page> pages) {
         Map<String, HubLink> links = new HashMap<>();
         List<HubLink> series = new ArrayList<>();
         for (WikiRepository.Page page : pages) {
@@ -625,7 +652,8 @@ public final class MainActivity extends Activity {
             } else if ("lost-scp-series".equals(page.slug())) {
                 order = Integer.MAX_VALUE;
             }
-            HubLink link = new HubLink(page.slug(), page.title(), order);
+            HubLink link = new HubLink(page.slug(), "top-rated-pages".equals(page.slug())
+                    ? getString(R.string.catalog_all_time_title) : page.title(), order);
             links.put(page.slug(), link);
             if (order > 0) {
                 series.add(link);

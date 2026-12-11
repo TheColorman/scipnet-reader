@@ -27,6 +27,8 @@
                 android:accessibilityHeading="true"
                 android:visibility="gone" />
 
+            <include layout="@layout/search" />
+
             <ListView
                 android:id="@+id/profile_list"
                 android:layout_width="match_parent"
