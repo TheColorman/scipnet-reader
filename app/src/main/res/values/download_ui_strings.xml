@@ -26,6 +26,14 @@
     <string name="downloads_job_limit">Offline page storage is full. The remaining pages were skipped.</string>
     <string name="downloads_cancel">Cancel download</string>
     <string name="downloads_cancel_named">Cancel download of %1$s</string>
+    <string name="downloads_delete">Delete</string>
+    <string name="downloads_delete_page_named">Delete saved page %1$s</string>
+    <string name="downloads_delete_job_named">Delete download request %1$s</string>
+    <string name="downloads_delete_page_title">Delete saved page?</string>
+    <string name="downloads_delete_page_message">The saved copy of “%1$s” will be deleted. Your reading history will be kept. An active request may download it again.</string>
+    <string name="downloads_delete_job_title">Delete download request?</string>
+    <string name="downloads_delete_job_message">“%1$s” will be removed from requests. Any remaining work will be cancelled; already saved pages will be kept.</string>
+    <string name="downloads_delete_failed">Could not delete the download. Please try again.</string>
 
     <string name="download_settings_title">Download settings</string>
     <string name="profile_settings">Settings</string>

@@ -22,6 +22,7 @@ import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.RadioGroup;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
@@ -234,7 +235,7 @@ public final class MainActivity extends Activity {
     }
 
     private OfflineRowsAdapter configureOfflineList(ListView list) {
-        OfflineRowsAdapter adapter = new OfflineRowsAdapter();
+        OfflineRowsAdapter adapter = new OfflineRowsAdapter(list == downloadsList);
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (parent.getItemAtPosition(position) instanceof ArticleRow article) {
@@ -411,6 +412,36 @@ public final class MainActivity extends Activity {
         cancel.setVisibility(active ? View.VISIBLE : View.GONE);
         cancel.setContentDescription(getString(R.string.downloads_cancel_named, job.title()));
         cancel.setOnClickListener(view -> Downloads.cancel(this, job.id()));
+        Button delete = row.findViewById(R.id.download_job_delete);
+        delete.setContentDescription(getString(R.string.downloads_delete_job_named, job.title()));
+        delete.setOnClickListener(view -> new AlertDialog.Builder(this)
+                .setTitle(R.string.downloads_delete_job_title)
+                .setMessage(getString(R.string.downloads_delete_job_message, job.title()))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.downloads_delete,
+                        (dialog, which) -> Downloads.deleteJob(this, job.id(), this::downloadDeleted))
+                .show());
+    }
+
+    private void confirmDeletePage(ArticleRow article) {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.downloads_delete_page_title)
+                .setMessage(getString(R.string.downloads_delete_page_message, article.title()))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.downloads_delete,
+                        (dialog, which) -> Downloads.deleteItem(this, article.slug(), this::downloadDeleted))
+                .show();
+    }
+
+    private void downloadDeleted(boolean success) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!success) {
+            Toast.makeText(this, R.string.downloads_delete_failed, Toast.LENGTH_LONG).show();
+        }
+        downloadUpdates.removeCallbacks(updateDownloads);
+        requestDownloads();
     }
 
     private void showDownloadSettings() {
@@ -473,6 +504,11 @@ public final class MainActivity extends Activity {
 
     private final class OfflineRowsAdapter extends BaseAdapter {
         private List<? extends OfflineRow> displayedRows = List.of();
+        private final boolean downloads;
+
+        OfflineRowsAdapter(boolean downloads) {
+            this.downloads = downloads;
+        }
 
         void replace(List<? extends OfflineRow> rows) {
             if (!displayedRows.equals(rows)) {
@@ -527,9 +563,16 @@ public final class MainActivity extends Activity {
         public View getView(int position, View recycled, ViewGroup parent) {
             OfflineRow row = getItem(position);
             if (row instanceof ArticleRow article) {
-                View articleView = recycled == null ? getLayoutInflater().inflate(R.layout.history_row, parent, false)
-                        : recycled;
+                int layout = downloads ? R.layout.download_saved_row : R.layout.history_row;
+                View articleView = recycled == null ? getLayoutInflater().inflate(layout, parent, false) : recycled;
                 HistoryActivity.bindArticleRow(articleView, article.title(), article.history(), article.downloaded());
+                if (downloads) {
+                    articleView.findViewById(R.id.download_saved_article).setOnClickListener(view ->
+                            startActivity(ArticleActivity.intent(MainActivity.this, article.slug(), article.title())));
+                    Button delete = articleView.findViewById(R.id.download_saved_delete);
+                    delete.setContentDescription(getString(R.string.downloads_delete_page_named, article.title()));
+                    delete.setOnClickListener(view -> confirmDeletePage(article));
+                }
                 return articleView;
             }
             if (row instanceof JobRow job) {
