@@ -24,13 +24,14 @@
             android:id="@+id/wiki_page"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:importantForAccessibility="yes"
-            android:visibility="gone" />
+            android:importantForAccessibility="yes" />
 
         <LinearLayout
             android:id="@+id/reader_status"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:background="@color/background"
+            android:clickable="true"
             android:gravity="center"
             android:orientation="vertical"
             android:padding="24dp">

@@ -16,6 +16,7 @@ import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.EditText;
@@ -73,6 +74,9 @@ public final class ArticleActivity extends AppearanceActivity {
     private boolean completionQueued;
     private boolean read;
     private boolean checkingBeforeExit;
+    private boolean webFocusable;
+    private boolean webFocusableInTouchMode;
+    private int webDescendantFocusability;
     private String pendingDownloadSlug;
     private String pendingDownloadTitle;
     private int pendingDownloadDepth;
@@ -107,7 +111,13 @@ public final class ArticleActivity extends AppearanceActivity {
         repository = new WikiRepository(this);
         setContentView(R.layout.wiki_reader);
         webView = findViewById(R.id.wiki_page);
+        webFocusable = webView.isFocusable();
+        webFocusableInTouchMode = webView.isFocusableInTouchMode();
+        webDescendantFocusability = webView.getDescendantFocusability();
         webView.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (renderer != null) {
+                renderer.onReaderScroll(y);
+            }
             if (trackProgress() && articleVisible && y > oldY && !view.canScrollVertically(1)) {
                 // Queue completion before the reader can leave, even between DOM checks.
                 saveReadingHistory(true, false);
@@ -136,6 +146,18 @@ public final class ArticleActivity extends AppearanceActivity {
                 showImage(url, referer);
             }
         });
+        webView.setOnTouchListener((view, event) -> {
+            renderer.onReaderInteraction();
+            return false;
+        });
+        webView.setOnGenericMotionListener((view, event) -> {
+            renderer.onReaderInteraction();
+            return false;
+        });
+        webView.setOnKeyListener((view, keyCode, event) -> {
+            renderer.onReaderInteraction();
+            return false;
+        });
         renderer.setOriginalColors(originalColors());
         findViewById(R.id.retry_page).setOnClickListener(view -> loadPage());
         findViewById(R.id.open_source).setOnClickListener(view -> openBrowser(sourceLink()));
@@ -146,6 +168,9 @@ public final class ArticleActivity extends AppearanceActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (renderer != null) {
+            renderer.onResume();
+        }
         scheduleGateCheck();
         textSize = getSharedPreferences("reader", MODE_PRIVATE).getInt(TEXT_SIZE, DEFAULT_SIZE);
         applyTextSize();
@@ -154,6 +179,9 @@ public final class ArticleActivity extends AppearanceActivity {
 
     @Override
     protected void onPause() {
+        if (renderer != null) {
+            renderer.onPause();
+        }
         if (trackProgress()) {
             renderer.checkReadingPosition(this::recordPosition);
         }
@@ -173,7 +201,7 @@ public final class ArticleActivity extends AppearanceActivity {
         state.putString("download_title", pendingDownloadTitle);
         state.putInt("download_depth", pendingDownloadDepth);
         if (webView != null) {
-            state.putInt(SCROLL_Y, scrollRestored ? webView.getScrollY() : restoredScrollY);
+            state.putInt(SCROLL_Y, scrollRestored ? renderer.scrollPositionForSave() : restoredScrollY);
         }
     }
 
@@ -310,6 +338,12 @@ public final class ArticleActivity extends AppearanceActivity {
     }
 
     private void loadPage() {
+        findViewById(R.id.reader_status).setVisibility(View.VISIBLE);
+        webView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        webView.clearFocus();
+        webView.setFocusable(false);
+        webView.setFocusableInTouchMode(false);
+        webView.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         findViewById(R.id.page_progress).setVisibility(View.VISIBLE);
         findViewById(R.id.retry_page).setVisibility(View.GONE);
         findViewById(R.id.open_source).setVisibility(View.GONE);
@@ -370,9 +404,21 @@ public final class ArticleActivity extends AppearanceActivity {
                         saveReadingHistory(false, false);
                     }
                     scheduleProgressCheck(0);
+                }, displayed -> {
+                    if (isDestroyed() || isFinishing()) {
+                        return;
+                    }
+                    if (displayed == WikiRenderer.DisplayResult.READY) {
+                        findViewById(R.id.reader_status).setVisibility(View.GONE);
+                        webView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+                        webView.setDescendantFocusability(webDescendantFocusability);
+                        webView.setFocusableInTouchMode(webFocusableInTouchMode);
+                        webView.setFocusable(webFocusable);
+                    } else {
+                        showPageError(displayed == WikiRenderer.DisplayResult.RENDER_FAILED
+                                ? R.string.page_render_failed : R.string.page_unavailable);
+                    }
                 });
-        findViewById(R.id.reader_status).setVisibility(View.GONE);
-        webView.setVisibility(View.VISIBLE);
     }
 
     private boolean trackProgress() {
@@ -477,13 +523,17 @@ public final class ArticleActivity extends AppearanceActivity {
     }
 
     private void showPageError() {
+        showPageError(R.string.page_unavailable);
+    }
+
+    private void showPageError(int message) {
         if (isDestroyed() || isFinishing()) {
             return;
         }
         findViewById(R.id.page_progress).setVisibility(View.GONE);
         findViewById(R.id.retry_page).setVisibility(View.VISIBLE);
         findViewById(R.id.open_source).setVisibility(View.VISIBLE);
-        ((TextView) findViewById(R.id.page_status)).setText(R.string.page_unavailable);
+        ((TextView) findViewById(R.id.page_status)).setText(message);
     }
 
     private void showDownloadDialog() {

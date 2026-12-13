@@ -7,6 +7,7 @@ import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -33,6 +34,7 @@ import static org.scipnet.reader.WikiAssetCache.Kind;
 final class WikiRenderer {
     record Image(File file, String mime) {}
     enum ReadingPosition { HIDDEN, READING, END }
+    enum DisplayResult { READY, NOT_AVAILABLE, RENDER_FAILED }
 
     interface Navigation {
         void openArticle(String slug, String fragment);
@@ -47,6 +49,7 @@ final class WikiRenderer {
             "X-DNS-Prefetch-Control", "off",
             "Access-Control-Allow-Origin", "*",
             "Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=()");
+    private static final long DISPLAY_TIMEOUT_MS = 15000;
     private static final Map<String, String> BUNDLED_ASSETS = Map.of(
             "/static/fallback.css", "text/css",
             "/static/layout.css", "text/css",
@@ -77,6 +80,15 @@ final class WikiRenderer {
     private long generation;
     private int restoreScrollY;
     private Consumer<Boolean> onArticleReady;
+    private Consumer<DisplayResult> onDisplayReady;
+    private Runnable displayTimeout;
+    private boolean finishingDisplay;
+    private boolean waitingForLateFinish;
+    private int stylesheetWaits;
+    private boolean lateFinishPending;
+    private int pendingLateScrollY;
+    private int scrollAtReveal;
+    private boolean resumed;
     private boolean closed;
     private boolean originalColors;
     private boolean lightPage;
@@ -110,11 +122,24 @@ final class WikiRenderer {
         view.setWebViewClient(new Client());
     }
 
-    void show(String slug, String pageUrl, String rawHtml, String fragment, int scrollY, Consumer<Boolean> ready) {
+    void show(String slug, String pageUrl, String rawHtml, String fragment, int scrollY,
+              Consumer<Boolean> ready, Consumer<DisplayResult> displayed) {
         if (closed) {
             return;
         }
         long requested = ++generation;
+        // Invalidate the previous document before its queued WebView callbacks can run.
+        page = null;
+        onArticleReady = null;
+        view.stopLoading();
+        cancelDisplayTimeout();
+        onDisplayReady = displayed;
+        finishingDisplay = false;
+        waitingForLateFinish = false;
+        stylesheetWaits = 0;
+        lateFinishPending = false;
+        pendingLateScrollY = 0;
+        startDisplayTimeout(requested);
         if (pending != null) {
             pending.cancel(true);
         }
@@ -146,6 +171,215 @@ final class WikiRenderer {
                 });
             }
         });
+    }
+
+    void onResume() {
+        resumed = true;
+        if (onDisplayReady != null) {
+            startDisplayTimeout(generation);
+        }
+    }
+
+    void onPause() {
+        resumed = false;
+        cancelDisplayTimeout();
+    }
+
+    private void startDisplayTimeout(long requested) {
+        cancelDisplayTimeout();
+        if (resumed) {
+            displayTimeout = () -> {
+                if (finishingDisplay) {
+                    // The WebView did not answer classification or visual-state requests.
+                    failDisplay(requested, DisplayResult.RENDER_FAILED);
+                } else {
+                    fallbackDisplay(requested);
+                }
+            };
+            view.postDelayed(displayTimeout, DISPLAY_TIMEOUT_MS);
+        }
+    }
+
+    private void fallbackDisplay(long requested) {
+        if (closed || requested != generation || onDisplayReady == null || finishingDisplay) {
+            return;
+        }
+        WikiDocument document = page;
+        if (document == null) {
+            failDisplay(requested, DisplayResult.NOT_AVAILABLE);
+            return;
+        }
+        finishingDisplay = true;
+        waitingForLateFinish = true;
+        startDisplayTimeout(requested);
+        // Check the actual committed DOM, not WebView.getUrl(), which can already
+        // name a navigation whose previous document is still displayed.
+        String sample = "(() => { if (location.origin !== '" + document.origin
+                + "' || !document.getElementById('page-content')) return 0; "
+                + "if ([...document.querySelectorAll('link[rel~=stylesheet]')]"
+                + ".some(link => !link.disabled && !link.sheet)) return 3; return "
+                + (supportsDarkening ? "(" + ArticleDarkening.LIGHT_PAGE + ") ? 2 : 1" : "1")
+                + "; })()";
+        view.evaluateJavascript(sample, result -> {
+            if (closed || requested != generation || page != document || onDisplayReady == null) {
+                return;
+            }
+            if ("3".equals(result)) {
+                // A late stylesheet can change the background after classification.
+                // Keep the cover until it finishes (successfully or otherwise).
+                finishingDisplay = false;
+                waitingForLateFinish = false;
+                if (lateFinishPending) {
+                    lateFinishPending = false;
+                    view.getWebViewClient().onPageFinished(view, document.page);
+                } else if (++stylesheetWaits >= 2) {
+                    failDisplay(requested, DisplayResult.RENDER_FAILED);
+                } else {
+                    startDisplayTimeout(requested);
+                }
+                return;
+            }
+            if (!"1".equals(result) && !"2".equals(result)) {
+                failDisplay(requested, "0".equals(result)
+                        ? DisplayResult.NOT_AVAILABLE : DisplayResult.RENDER_FAILED);
+                return;
+            }
+            lightPage = "2".equals(result);
+            applyArticleDarkening();
+            finishDisplay(view, document, requested);
+        });
+    }
+
+    private void cancelDisplayTimeout() {
+        if (displayTimeout != null) {
+            view.removeCallbacks(displayTimeout);
+            displayTimeout = null;
+        }
+    }
+
+    private void failDisplay(long requested, DisplayResult result) {
+        if (closed || requested != generation || onDisplayReady == null) {
+            return;
+        }
+        Consumer<DisplayResult> callback = onDisplayReady;
+        onDisplayReady = null;
+        onArticleReady = null;
+        ++generation;
+        page = null;
+        finishingDisplay = false;
+        waitingForLateFinish = false;
+        lateFinishPending = false;
+        pendingLateScrollY = 0;
+        restoreScrollY = 0;
+        if (pending != null) {
+            pending.cancel(true);
+        }
+        cancelDisplayTimeout();
+        if (result == DisplayResult.NOT_AVAILABLE) {
+            view.stopLoading();
+        }
+        callback.accept(result);
+    }
+
+    private void finishDisplay(WebView webView, WikiDocument document, long requested) {
+        if (closed || requested != generation || page != document || onDisplayReady == null) {
+            return;
+        }
+        int scrollY = restoreScrollY;
+        restoreScrollY = 0;
+        webView.postVisualStateCallback(requested, new WebView.VisualStateCallback() {
+            @Override
+            public void onComplete(long id) {
+                if (closed || id != generation || page != document || onDisplayReady == null) {
+                    return;
+                }
+                if (scrollY > 0) {
+                    webView.scrollTo(0, Math.min(scrollY, maxScrollY(webView)));
+                    // The first barrier precedes the scroll; wait for its tiles too.
+                    webView.postVisualStateCallback(id, new WebView.VisualStateCallback() {
+                        @Override
+                        public void onComplete(long scrollId) {
+                            completeDisplay(document, scrollId, scrollY);
+                        }
+                    });
+                } else {
+                    completeDisplay(document, id, scrollY);
+                }
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int maxScrollY(WebView webView) {
+        return Math.max(0, Math.round(webView.getContentHeight() * webView.getScale())
+                - webView.getHeight());
+    }
+
+    private void completeDisplay(WikiDocument document, long requested, int scrollY) {
+        if (closed || requested != generation || page != document || onDisplayReady == null) {
+            return;
+        }
+        Consumer<Boolean> ready = onArticleReady;
+        onArticleReady = null;
+        Consumer<DisplayResult> displayed = onDisplayReady;
+        onDisplayReady = null;
+        cancelDisplayTimeout();
+        scrollAtReveal = view.getScrollY();
+        pendingLateScrollY = waitingForLateFinish && scrollY > scrollAtReveal ? scrollY : 0;
+        if (ready != null) {
+            ready.accept(document.hasArticleWarning);
+        }
+        displayed.accept(DisplayResult.READY);
+        if (lateFinishPending && !closed && requested == generation && page == document) {
+            lateFinishPending = false;
+            waitingForLateFinish = false;
+            finishLateLoad(document, requested);
+        }
+    }
+
+    void onReaderInteraction() {
+        pendingLateScrollY = 0;
+    }
+
+    void onReaderScroll(int scrollY) {
+        if (pendingLateScrollY > 0 && scrollY != scrollAtReveal) {
+            pendingLateScrollY = 0;
+        }
+    }
+
+    int scrollPositionForSave() {
+        return pendingLateScrollY > 0 ? pendingLateScrollY : view.getScrollY();
+    }
+
+    private void finishLateLoad(WikiDocument document, long requested) {
+        // A late stylesheet can change the background after the bounded reveal;
+        // reclassify immediately, though it may already have painted one frame.
+        reclassify(document, requested);
+        if (pendingLateScrollY > 0) {
+            view.postVisualStateCallback(requested, new WebView.VisualStateCallback() {
+                @Override
+                public void onComplete(long id) {
+                    if (!closed && id == generation && page == document && pendingLateScrollY > 0
+                            && view.getScrollY() == scrollAtReveal) {
+                        int target = pendingLateScrollY;
+                        pendingLateScrollY = 0;
+                        view.scrollTo(0, target);
+                    }
+                }
+            });
+        }
+    }
+
+    private void reclassify(WikiDocument document, long requested) {
+        if (supportsDarkening) {
+            view.evaluateJavascript(ArticleDarkening.LIGHT_PAGE, result -> {
+                if (!closed && requested == generation && page == document
+                        && ("true".equals(result) || "false".equals(result))) {
+                    lightPage = "true".equals(result);
+                    applyArticleDarkening();
+                }
+            });
+        }
     }
 
     void checkReadingPosition(Consumer<ReadingPosition> callback) {
@@ -185,6 +419,9 @@ final class WikiRenderer {
             return;
         }
         closed = true;
+        cancelDisplayTimeout();
+        onDisplayReady = null;
+        onArticleReady = null;
         page = null;
         if (pending != null) {
             pending.cancel(true);
@@ -213,34 +450,44 @@ final class WikiRenderer {
                 return;
             }
             long requested = generation;
-            if (supportsDarkening) {
-                webView.evaluateJavascript(ArticleDarkening.LIGHT_PAGE, result -> {
-                    if (!closed && requested == generation && page == document) {
-                        lightPage = "true".equals(result);
-                        applyArticleDarkening();
-                    }
-                });
-            }
-            int scrollY = restoreScrollY;
-            restoreScrollY = 0;
-            Consumer<Boolean> ready = onArticleReady;
-            onArticleReady = null;
-            if (scrollY <= 0 && ready == null) {
+            if (waitingForLateFinish) {
+                if (onDisplayReady != null) {
+                    lateFinishPending = true;
+                } else {
+                    waitingForLateFinish = false;
+                    finishLateLoad(document, requested);
+                }
                 return;
             }
-            webView.postVisualStateCallback(generation, new WebView.VisualStateCallback() {
-                @Override
-                public void onComplete(long requested) {
-                    if (!closed && requested == generation) {
-                        if (scrollY > 0) {
-                            webView.scrollTo(0, scrollY);
+            if (onDisplayReady == null || finishingDisplay) {
+                return;
+            }
+            finishingDisplay = true;
+            startDisplayTimeout(requested);
+            if (supportsDarkening) {
+                webView.evaluateJavascript(ArticleDarkening.LIGHT_PAGE, result -> {
+                    if (!closed && requested == generation && page == document && onDisplayReady != null) {
+                        if (!"true".equals(result) && !"false".equals(result)) {
+                            failDisplay(requested, DisplayResult.RENDER_FAILED);
+                            return;
                         }
-                        if (ready != null) {
-                            ready.accept(document.hasArticleWarning);
-                        }
+                        lightPage = "true".equals(result);
+                        applyArticleDarkening();
+                        finishDisplay(webView, document, requested);
                     }
-                }
-            });
+                });
+            } else {
+                finishDisplay(webView, document, requested);
+            }
+        }
+
+        @Override
+        public void onReceivedError(WebView webView, WebResourceRequest request, WebResourceError error) {
+            WikiDocument document = page;
+            if (request.isForMainFrame() && document != null
+                    && request.getUrl().toString().startsWith(document.page)) {
+                failDisplay(generation, DisplayResult.NOT_AVAILABLE);
+            }
         }
 
         @Override

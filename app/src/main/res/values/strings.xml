@@ -25,6 +25,7 @@
     <string name="back_to_archive">Back to archive</string>
     <string name="page_loading">Loading page…</string>
     <string name="page_unavailable">This page is not saved and could not be loaded. Check your connection or open it on the Wiki.</string>
+    <string name="page_render_failed">The page could not be displayed. Try again or open it on the Wiki.</string>
     <string name="retry_page">Try again</string>
     <string name="text_size">Text size</string>
     <string name="original_article_colors">Disable automatic darkening</string>
