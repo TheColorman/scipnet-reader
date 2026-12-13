@@ -73,6 +73,7 @@ final class WikiDocument {
     private final Map<String, Link> links = new LinkedHashMap<>();
     private final Map<String, byte[]> footnotes = new LinkedHashMap<>();
     private final Map<String, String> footnoteIds = new LinkedHashMap<>();
+    private volatile boolean audioIncomplete;
 
     WikiDocument(String slug, String pageUrl, String rawHtml, int scrollY) {
         this(slug, pageUrl, rawHtml, scrollY, false);
@@ -307,6 +308,10 @@ final class WikiDocument {
         return new ArrayList<>(resources.values());
     }
 
+    boolean audioComplete() {
+        return !audioIncomplete;
+    }
+
     boolean registerLinkedImages() {
         boolean complete = true;
         for (Link link : links.values()) {
@@ -327,6 +332,7 @@ final class WikiDocument {
                 + "worker-src 'none'; form-action 'none'; " + (embed ? "" : "frame-ancestors 'none'; ")
                 + "frame-src " + (embed ? "'none'" : origin + "/embed/") + "; "
                 + "img-src data: " + origin + "/image/; "
+                + "media-src " + origin + "/audio/; "
                 + "font-src data: " + origin + "/font/; "
                 + "style-src 'unsafe-inline' " + origin + "/style/ " + origin + "/static/; "
                 + "script-src " + (embed ? "'none'" : "'unsafe-inline' " + origin + "/script/ " + origin + "/static/")
@@ -415,7 +421,10 @@ final class WikiDocument {
                 frame.remove();
             }
         }
-        for (Element media : source.select("object, embed, video, audio")) {
+        for (Element audio : source.select("audio")) {
+            rewriteAudio(audio, base, depth, embed);
+        }
+        for (Element media : source.select("object, embed, video")) {
             Element child = media.selectFirst("source[src]");
             URI url = WikiAssetCache.resolve(base, media.is("object") ? media.attr("data")
                     : media.hasAttr("src") ? media.attr("src") : child == null ? "" : child.attr("src"));
@@ -471,6 +480,65 @@ final class WikiDocument {
         for (Element anchor : source.select("a[href], area[href]")) {
             rewriteLink(anchor, base, embed);
         }
+    }
+
+    private void rewriteAudio(Element original, URI base, int depth, boolean embed) {
+        Element player = new Element("audio").attr("controls", "").attr("preload", "none");
+        URI fallback = null;
+        if (original.hasAttr("src")) {
+            fallback = WikiAssetCache.resolve(base, original.attr("src"));
+            String local = register(fallback, Kind.AUDIO, depth);
+            if (local != null) {
+                player.attr("src", local);
+            } else {
+                audioIncomplete = true;
+            }
+        } else {
+            for (Element source : original.select("source[src]")) {
+                URI remote = WikiAssetCache.resolve(base, source.attr("src"));
+                if (fallback == null) {
+                    fallback = remote;
+                }
+                String local = register(remote, Kind.AUDIO, depth);
+                if (local != null) {
+                    if (player.selectFirst("source") == null) {
+                        fallback = remote;
+                    }
+                    player.appendElement("source").attr("src", local);
+                } else {
+                    audioIncomplete = true;
+                }
+            }
+        }
+        boolean playable = player.hasAttr("src") || player.selectFirst("source") != null;
+        if (!playable) {
+            audioIncomplete = true;
+            if (embed) {
+                original.replaceWith(embedAudioNote());
+            } else if (fallback != null) {
+                original.replaceWith(mediaLink(fallback, "Open audio in browser"));
+            } else {
+                original.remove();
+            }
+            return;
+        }
+        // No author-controlled playback flags or event handlers survive.
+        original.replaceWith(player);
+        if (fallback != null) {
+            if (embed) {
+                player.after(embedAudioNote());
+            } else {
+                player.appendChild(mediaLink(fallback, "Open audio in browser"));
+                Element note = mediaLink(fallback, "Open audio in browser");
+                note.attr("hidden", "").attr("data-scipnet-audio-fallback", "");
+                player.after(note);
+            }
+        }
+    }
+
+    private static Element embedAudioNote() {
+        return new Element("span").addClass("scipnet-embed-note")
+                .text("If audio is unavailable, use “Open original embed in browser” below.");
     }
 
     private void rewriteLink(Element anchor, URI base, boolean embed) {

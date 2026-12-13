@@ -79,6 +79,37 @@ public class WikiOfflineAssetsTest {
     }
 
     @Test
+    public void pinsAudioFromArticleAndRedirectedEmbed() throws Exception {
+        Path root = temporary.newFolder().toPath();
+        seed(root, Kind.STYLE, BASE, BASE, "text/css", "body {}");
+        seed(root, Kind.STYLE, SIGMA, SIGMA, "text/css", "body {}");
+        String embed = "https://scpwiki.com/example/html/01234567-abcd";
+        String redirected = "https://scp-wiki.wdfiles.com/local--html/example/widget";
+        String audio = "https://scp-wiki.wdfiles.com/local--files/example/audio.mp3";
+        seed(root, Kind.EMBED, embed, redirected, "text/html",
+                "<audio><source src='../../local--files/example/audio.mp3'></audio>");
+        List<Path> transientAudio = seed(root, Kind.AUDIO, audio, audio, "audio/mpeg", "audio");
+        WikiAssetCache cache = new WikiAssetCache(root.toFile());
+        assertTrue(new WikiOfflineAssets(cache).download(page("<iframe src='" + embed + "'></iframe>"), false).assetsComplete());
+        for (Path path : transientAudio) Files.delete(path);
+        assertEquals("audio", new String(Files.readAllBytes(new WikiAssetCache(root.toFile())
+                .load(URI.create(audio), Kind.AUDIO, URI.create(PAGE)).file().toPath()), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void rejectedAudioInArticleOrEmbedMakesOfflineCopyIncomplete() throws Exception {
+        Path root = temporary.newFolder().toPath();
+        seed(root, Kind.STYLE, BASE, BASE, "text/css", "body {}");
+        seed(root, Kind.STYLE, SIGMA, SIGMA, "text/css", "body {}");
+        String embed = "https://scpwiki.com/example/html/01234567-abcd";
+        seed(root, Kind.EMBED, embed, embed, "text/html",
+                "<audio src='https://unapproved.example/audio.mp3'></audio>");
+        WikiOfflineAssets assets = new WikiOfflineAssets(new WikiAssetCache(root.toFile()));
+        assertFalse(assets.download(page("<audio src='https://unapproved.example/audio.mp3'></audio>"), false).assetsComplete());
+        assertFalse(assets.download(page("<iframe src='" + embed + "'></iframe>"), false).assetsComplete());
+    }
+
+    @Test
     public void keepsOrderedRenderedArticleTargetsWhenOneAssetCannotBeSaved() throws Exception {
         Path root = temporary.newFolder().toPath();
         seed(root, Kind.STYLE, BASE, BASE, "text/css", "body {}");

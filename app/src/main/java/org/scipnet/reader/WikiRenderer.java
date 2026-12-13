@@ -19,6 +19,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.FilterInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -604,7 +605,7 @@ final class WikiRenderer {
                 }
                 WikiDocument.Resource resource = document.resource(path);
                 if (resource != null) {
-                    return fetch(document, resource);
+                    return fetch(document, resource, request.getRequestHeaders());
                 }
             } catch (IOException | IllegalArgumentException ignored) {
                 // Offline, rejected, or unavailable assets must not prevent reading the article.
@@ -613,8 +614,12 @@ final class WikiRenderer {
         }
     }
 
-    private WebResourceResponse fetch(WikiDocument document, WikiDocument.Resource resource) throws IOException {
+    private WebResourceResponse fetch(WikiDocument document, WikiDocument.Resource resource,
+                                      Map<String, String> requestHeaders) throws IOException {
         WikiAssetCache.Asset asset = cache.load(resource.url(), resource.kind(), document.referer);
+        if (resource.kind() == Kind.AUDIO) {
+            return audioResponse(asset, requestHeaders);
+        }
         if (resource.kind() == Kind.STYLE || resource.kind() == Kind.EMBED) {
             String raw = new String(Files.readAllBytes(asset.file().toPath()), StandardCharsets.UTF_8);
             if (resource.kind() == Kind.STYLE) {
@@ -627,6 +632,61 @@ final class WikiRenderer {
         String charset = resource.kind() == Kind.SCRIPT ? "UTF-8" : null;
         String csp = "image/svg+xml".equals(asset.mime()) ? "default-src 'none'; style-src 'unsafe-inline'; sandbox" : null;
         return response(asset.mime(), charset, new FileInputStream(asset.file()), csp);
+    }
+
+    private static WebResourceResponse audioResponse(WikiAssetCache.Asset asset, Map<String, String> requestHeaders)
+            throws IOException {
+        long size = asset.file().length();
+        String header = null;
+        String ifRange = null;
+        for (Map.Entry<String, String> entry : requestHeaders.entrySet()) {
+            if ("range".equalsIgnoreCase(entry.getKey())) header = entry.getValue();
+            if ("if-range".equalsIgnoreCase(entry.getKey())) ifRange = entry.getValue();
+        }
+        Map<String, String> headers = new LinkedHashMap<>(RESPONSE_HEADERS);
+        headers.put("Accept-Ranges", "bytes");
+        WikiAudioRange.Selection selection = WikiAudioRange.select(header, ifRange, size);
+        if (selection.status() == WikiAudioRange.Status.IGNORE) {
+            headers.put("Content-Length", Long.toString(size));
+            return new WebResourceResponse(asset.mime(), null, 200, "OK", headers, new FileInputStream(asset.file()));
+        }
+        WikiAudioRange.Range range = selection.range();
+        if (selection.status() == WikiAudioRange.Status.UNSATISFIABLE) {
+            headers.put("Content-Range", "bytes */" + size);
+            return new WebResourceResponse("text/plain", null, 416, "Range Not Satisfiable",
+                    headers, new ByteArrayInputStream(new byte[0]));
+        }
+        headers.put("Content-Range", "bytes " + range.start() + "-" + range.end() + "/" + size);
+        headers.put("Content-Length", Long.toString(range.length()));
+        FileInputStream file = new FileInputStream(asset.file());
+        try {
+            file.getChannel().position(range.start());
+            InputStream bounded = new FilterInputStream(file) {
+                private long remaining = range.length();
+                @Override public int read() throws IOException {
+                    if (remaining == 0) return -1;
+                    int value = super.read();
+                    if (value != -1) remaining--;
+                    return value;
+                }
+                @Override public int read(byte[] b, int off, int len) throws IOException {
+                    if (len == 0) return 0;
+                    if (remaining == 0) return -1;
+                    int read = in.read(b, off, (int) Math.min(len, remaining));
+                    if (read > 0) remaining -= read;
+                    return read;
+                }
+                @Override public int available() throws IOException {
+                    return (int) Math.min(remaining, in.available());
+                }
+            };
+            InputStream responseBody = selection.explicitStart()
+                    ? WikiAudioRange.webViewPrefix(bounded, range.start()) : bounded;
+            return new WebResourceResponse(asset.mime(), null, 206, "Partial Content", headers, responseBody);
+        } catch (IOException | RuntimeException error) {
+            file.close();
+            throw error;
+        }
     }
 
     private static WebResourceResponse response(String mime, String charset, InputStream input, String csp) {

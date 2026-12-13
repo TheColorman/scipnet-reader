@@ -34,6 +34,9 @@ final class WikiAssetCache {
         STYLE("style", 2 << 20, "text/css"),
         FONT("font", 3 << 20, "font/*"),
         IMAGE("image", 16 << 20, "image/*"),
+        // Full file is validated before serving: recordings over 32 MiB or exceeding the
+        // shared 15-second deadline cannot play, including when a byte range was requested.
+        AUDIO("audio", 32 << 20, "audio/*"),
         SCRIPT("script", 1 << 20, "text/javascript, application/javascript"),
         EMBED("embed", 1 << 20, "text/html");
 
@@ -99,6 +102,9 @@ final class WikiAssetCache {
             "application/vnd.ms-fontobject");
     private static final Set<String> SCRIPT_TYPES = Set.of(
             "application/javascript", "application/x-javascript", "text/javascript");
+    private static final Set<String> AUDIO_TYPES = Set.of(
+            "audio/mpeg", "audio/mp4", "audio/ogg", "audio/opus", "audio/wav",
+            "audio/x-wav", "audio/webm", "audio/aac", "audio/flac", "audio/x-flac");
 
     private final File directory;
     private final File pinnedDirectory;
@@ -173,6 +179,7 @@ final class WikiAssetCache {
             case FONT -> attachment || cdn || wikidot || highlighter
                     || ((inter || awesome) && looksLikeFont(uri))
                     || ("fonts.gstatic.com".equals(host) && path.startsWith("/s/"));
+            case AUDIO -> attachment || cdn;
             case SCRIPT -> WIKIDOT_CDN.equals(host) && WIKI_LIBRARY.matcher(path).matches()
                     && uri.getRawQuery() == null;
             case EMBED -> files && uri.getRawQuery() == null
@@ -499,7 +506,7 @@ final class WikiAssetCache {
         }
     }
 
-    private static String mime(Kind kind, URI url, String header) {
+    static String mime(Kind kind, URI url, String header) {
         String type = header == null ? "" : header.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
         return switch (kind) {
             case STYLE -> "text/css".equals(type) || ("text/plain".equals(type)
@@ -507,6 +514,7 @@ final class WikiAssetCache {
             case IMAGE -> IMAGE_TYPES.contains(type) ? type : null;
             case FONT -> FONT_TYPES.contains(type) ? type
                     : ("application/octet-stream".equals(type) && looksLikeFont(url) ? type : null);
+            case AUDIO -> AUDIO_TYPES.contains(type) ? type : null;
             case SCRIPT -> SCRIPT_TYPES.contains(type) ? type : null;
             case EMBED -> "text/html".equals(type) ? type : null;
         };

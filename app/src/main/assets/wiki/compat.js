@@ -59,6 +59,20 @@
     };
 
     document.addEventListener('DOMContentLoaded', () => {
+        document.querySelectorAll('audio').forEach(audio => {
+            const showFallback = () => {
+                const fallback = audio.nextElementSibling;
+                if (fallback?.hasAttribute('data-scipnet-audio-fallback')) fallback.hidden = false;
+            };
+            audio.addEventListener('error', showFallback);
+            const sources = [...audio.querySelectorAll(':scope > source')];
+            let failed = 0;
+            sources.forEach(source => {
+                source.addEventListener('error', () => {
+                    if (++failed === sources.length) showFallback();
+                }, {once: true});
+            });
+        });
         if (!globalThis.YAHOO?.widget?.TabView) {
             document.querySelectorAll('.yui-navset, .yui-navset-top, .yui-navset-bottom').forEach(block => {
                 const parts = tabParts(block);

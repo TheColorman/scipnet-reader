@@ -42,7 +42,7 @@ final class WikiOfflineAssets {
             }
         }
         WikiDataSource.checkInterrupted();
-        return new Result(document.articleTargets, assetsComplete);
+        return new Result(document.articleTargets, assetsComplete && document.audioComplete());
     }
 
     private void downloadResource(WikiDocument document, WikiDocument.Resource resource) throws IOException {

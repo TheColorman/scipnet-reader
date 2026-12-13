@@ -22,6 +22,7 @@ html body #main-content {
 #page-content pre { max-width: 100%; overflow-x: auto; }
 #page-content [data-scipnet-hidden] { display: none !important; }
 .scipnet-embed-note { display: block; margin: .4em 0; font-size: .9em; }
+.scipnet-embed-note[hidden] { display: none; }
 
 /* Extracted Wiki content warnings are reader-local instead of full-page modals. */
 #page-content div[data-scipnet-warning] {
