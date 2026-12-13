@@ -17,11 +17,8 @@
     <string name="mark_as_read_failed">Could not mark this article as read.</string>
     <string name="archive_label">SCP WIKI ARCHIVE</string>
     <string name="archive_intro">Browse the SCP Wiki. Pages you open are saved for offline reading.</string>
-    <string name="catalog_refresh">Refresh</string>
-    <string name="catalog_refreshing">Refreshing the archive catalog…</string>
-    <string name="catalog_saved">Showing the saved catalog. Updates are unavailable right now.</string>
     <string name="catalog_unavailable">Connect to the internet to download the archive catalog.</string>
-    <string name="catalog_available">Catalog saved for offline browsing.</string>
+    <string name="catalog_load_failed">The archive catalog is unavailable. It will update automatically when a connection is available.</string>
     <string name="catalog_discovery">DISCOVER</string>
     <string name="catalog_series">SCP BY SERIES</string>
     <string name="catalog_other_hubs">OTHER HUBS</string>

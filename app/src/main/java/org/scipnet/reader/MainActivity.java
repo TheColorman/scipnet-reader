@@ -71,8 +71,7 @@ public final class MainActivity extends Activity {
     private SearchScreen searchScreen;
     private ConnectivityManager connectivity;
     private LinearLayout catalogView;
-    private TextView statusView;
-    private Button refreshButton;
+    private TextView catalogEmpty;
     private RadioGroup navigation;
     private ListView profileList;
     private ListView downloadsList;
@@ -92,6 +91,7 @@ public final class MainActivity extends Activity {
     private boolean loading;
     private boolean refreshing;
     private boolean refreshPending;
+    private boolean hasCatalogData;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -126,9 +126,7 @@ public final class MainActivity extends Activity {
         getIntent().removeExtra(DownloadService.OPEN_DOWNLOADS);
 
         catalogView = findViewById(R.id.catalog);
-        statusView = findViewById(R.id.catalog_status);
-        refreshButton = findViewById(R.id.refresh_catalog);
-        refreshButton.setOnClickListener(view -> requestCatalog(hasNetwork()));
+        catalogEmpty = findViewById(R.id.catalog_empty);
     }
 
     @Override
@@ -558,18 +556,20 @@ public final class MainActivity extends Activity {
         }
         loading = true;
         refreshing = refresh;
-        refreshButton.setEnabled(false);
-        if (refresh) {
-            statusView.setText(R.string.catalog_refreshing);
-        }
         worker.execute(() -> loadCatalog(refresh));
     }
 
     private void loadCatalog(boolean refresh) {
         try {
-            Catalog saved = selectHubs(repository.cachedHubs());
+            List<WikiRepository.Page> pages = repository.cachedHubs();
+            Catalog saved = selectHubs(pages);
+            boolean available = hasCatalogPages(pages);
             runOnUiThread(() -> {
                 if (!isDestroyed() && !saved.isEmpty()) {
+                    hasCatalogData = available;
+                    if (available) {
+                        catalogEmpty.setVisibility(View.GONE);
+                    }
                     showCatalog(saved);
                 }
             });
@@ -579,29 +579,39 @@ public final class MainActivity extends Activity {
 
         if (refresh) {
             try {
-                Catalog updated = selectHubs(repository.refreshHubs());
+                List<WikiRepository.Page> pages = repository.refreshHubs();
+                Catalog updated = selectHubs(pages);
                 if (!updated.isEmpty()) {
-                    runOnUiThread(() -> finishLoad(updated));
+                    boolean available = hasCatalogPages(pages);
+                    runOnUiThread(() -> finishLoad(updated, available));
                     return;
                 }
             } catch (IOException exception) {
                 Log.w(TAG, "Could not refresh the catalog", exception);
             }
         }
-        runOnUiThread(() -> finishLoad(null));
+        runOnUiThread(() -> finishLoad(null, false));
     }
 
-    private void finishLoad(Catalog updated) {
+    private static boolean hasCatalogPages(List<WikiRepository.Page> pages) {
+        // The all-time ranking is always offered as a placeholder, even when
+        // no actual catalog has been downloaded yet.
+        return pages.stream().anyMatch(page -> !page.html().isEmpty());
+    }
+
+    private void finishLoad(Catalog updated, boolean available) {
         if (isDestroyed()) {
             return;
         }
         if (updated != null) {
+            hasCatalogData = available;
             showCatalog(updated);
         }
-        statusView.setText(updated != null ? R.string.catalog_available
-                : displayed.isEmpty() ? R.string.catalog_unavailable : R.string.catalog_saved);
+        catalogEmpty.setVisibility(hasCatalogData ? View.GONE : View.VISIBLE);
+        if (!hasCatalogData) {
+            catalogEmpty.setText(hasNetwork() ? R.string.catalog_load_failed : R.string.catalog_unavailable);
+        }
         loading = false;
-        refreshButton.setEnabled(true);
         if (refreshPending) {
             refreshPending = false;
             requestCatalog(true);
