@@ -3,3 +3,6 @@
 *.iml
 build/
 local.properties
+*.keystore
+*.jks
+*.p12

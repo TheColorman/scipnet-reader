@@ -4,6 +4,7 @@
   gradle_8,
   jdk17,
   androidenv,
+  release ? false,
 }:
 let
   sdk =
@@ -42,7 +43,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     # signing block, making identical builds differ despite identical ZIP files.
     cat >> app/build.gradle <<'EOF'
     android {
-        signingConfigs.debug.storeFile = file(System.getenv('SCIPNET_DEBUG_KEYSTORE'))
+        ${lib.optionalString (!release) "signingConfigs.debug.storeFile = file(System.getenv('SCIPNET_DEBUG_KEYSTORE'))"}
         dependenciesInfo {
             includeInApk = false
             includeInBundle = false
@@ -55,25 +56,27 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     data = ./deps.json;
   };
   passthru.buildSdk = sdk;
-  gradleBuildTask = ":app:assembleDebug";
-  gradleUpdateTask = ":app:assembleDebug";
-  gradleFlags = [ "--max-workers=2" ];
+  gradleBuildTask = if release then ":app:assembleRelease" else ":app:assembleDebug";
+  gradleUpdateTask = if release then ":app:assembleRelease" else ":app:assembleDebug";
+  # The pinned offline dependency cache does not contain AGP's release lint.
+  gradleFlags = [ "--max-workers=2" ] ++ lib.optionals release [ "-x" "lintVitalRelease" ];
   preBuild = ''
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME/.android"
-    # Public, development-only signing identity: do not generate random keys in
-    # the sandbox, or otherwise identical builds produce different APKs.
-    base64 -d ${./debug.keystore.base64} > "$HOME/.android/debug.keystore"
-    export SCIPNET_DEBUG_KEYSTORE="$HOME/.android/debug.keystore"
+    ${lib.optionalString (!release) ''
+      # Public development-only signing identity, for reproducible debug APKs.
+      base64 -d ${./debug.keystore.base64} > "$HOME/.android/debug.keystore"
+      export SCIPNET_DEBUG_KEYSTORE="$HOME/.android/debug.keystore"
+    ''}
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm444 app/build/outputs/apk/debug/app-debug.apk "$out/scipnet-reader.apk"
+    install -Dm444 app/build/outputs/apk/${if release then "release/app-release-unsigned.apk" else "debug/app-debug.apk"} "$out/scipnet-reader.apk"
     runHook postInstall
   '';
   dontFixup = true;
   meta = {
-    description = "SCiPNET Reader signed Android debug APK";
+    description = if release then "SCiPNET Reader unsigned Android release APK" else "SCiPNET Reader signed Android debug APK";
     platforms = [ "x86_64-linux" ];
   };
 })
