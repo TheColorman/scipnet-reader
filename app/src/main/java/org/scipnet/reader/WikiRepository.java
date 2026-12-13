@@ -273,6 +273,18 @@ final class WikiRepository {
         return new DownloadQueue.Saved(slug, page.title(), bytes);
     }
 
+    /** Unknown or inaccessible file state is treated as pre-existing. */
+    boolean downloadMayExist(String slug) {
+        try {
+            Files.readAttributes(downloadFile(slug), java.nio.file.attribute.BasicFileAttributes.class);
+            return true;
+        } catch (NoSuchFileException missing) {
+            return false;
+        } catch (IOException | RuntimeException unknown) {
+            return true;
+        }
+    }
+
     boolean deleteDownload(String slug) throws IOException {
         return deleteDownload(directory, slug);
     }

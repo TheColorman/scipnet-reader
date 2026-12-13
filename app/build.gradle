@@ -5,11 +5,14 @@ plugins {
 android {
     namespace 'org.scipnet.reader'
     compileSdk 35
+    useLibrary 'android.test.runner'
+    useLibrary 'android.test.base'
 
     defaultConfig {
         applicationId 'org.scipnet.reader'
         minSdk 30
         targetSdk 35
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
         versionCode 1
         versionName '0.1.0'
     }

@@ -24,7 +24,7 @@ final class DownloadQueue extends SQLiteOpenHelper {
     DownloadQueue(Context context) {
         super(context.getApplicationContext(),
                 new File(context.getApplicationContext().getNoBackupFilesDir(), "downloads.db").getPath(),
-                null, 3);
+                null, 5);
     }
 
     @Override
@@ -82,18 +82,45 @@ final class DownloadQueue extends SQLiteOpenHelper {
                 """);
         createDeletingJobs(database);
         createDeletionRecovery(database);
+        createOwnership(database);
+        createTaskProvenance(database);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase database, int previous, int current) {
-        if (previous == 1) {
-            createDeletingJobs(database);
-        }
-        if (previous == 1 || previous == 2) {
-            createDeletionRecovery(database);
-        } else {
+        if (previous < 1 || previous > 4) {
             throw new IllegalStateException("No migration from download queue version " + previous);
         }
+        if (previous == 1) createDeletingJobs(database);
+        if (previous <= 2) createDeletionRecovery(database);
+        if (previous <= 3) createOwnership(database);
+        createTaskProvenance(database);
+    }
+
+    private static void createTaskProvenance(SQLiteDatabase database) {
+        // NULL means the process stopped before checking the durable file.
+        database.execSQL("ALTER TABLE tasks ADD COLUMN preexisting INTEGER");
+    }
+
+    private static void createOwnership(SQLiteDatabase database) {
+        // Existing items have unknown provenance and must not be deleted with a new request.
+        database.execSQL("ALTER TABLE items ADD COLUMN independent INTEGER NOT NULL DEFAULT 1");
+        database.execSQL("ALTER TABLE deleting_items ADD COLUMN explicit INTEGER NOT NULL DEFAULT 1");
+        database.execSQL("""
+                CREATE TABLE job_items (
+                    job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+                    slug TEXT NOT NULL REFERENCES items (slug) ON DELETE CASCADE,
+                    PRIMARY KEY (job_id, slug)
+                )
+                """);
+        database.execSQL("CREATE INDEX job_items_slug ON job_items (slug)");
+        database.execSQL("""
+                CREATE TABLE deleting_job_items (
+                    job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+                    slug TEXT NOT NULL,
+                    PRIMARY KEY (job_id, slug)
+                )
+                """);
     }
 
     private static void createDeletingJobs(SQLiteDatabase database) {
@@ -125,16 +152,18 @@ final class DownloadQueue extends SQLiteOpenHelper {
         database.beginTransaction();
         try {
             for (Saved saved : completed) {
-                saveItem(database, saved, System.currentTimeMillis());
+                saveItem(database, saved, System.currentTimeMillis(), interruptedIndependent(database, saved.slug()));
+                linkInterrupted(database, saved.slug());
             }
             for (String slug : unreadable) {
                 // Preserve any existing metadata; otherwise keep the file discoverable.
                 database.execSQL("""
-                        INSERT OR IGNORE INTO items (slug, title, bytes, updated_at) VALUES (?, ?, 0, ?)
-                        """, new Object[]{slug, slug, System.currentTimeMillis()});
+                        INSERT OR IGNORE INTO items (slug, title, bytes, updated_at, independent) VALUES (?, ?, 0, ?, ?)
+                        """, new Object[]{slug, slug, System.currentTimeMillis(),
+                        interruptedIndependent(database, slug) ? 1 : 0});
+                linkInterrupted(database, slug);
             }
             database.execSQL("DELETE FROM tasks WHERE job_id IN (SELECT job_id FROM deleting_jobs)");
-            database.execSQL("DELETE FROM jobs WHERE id IN (SELECT job_id FROM deleting_jobs)");
             database.execSQL("DELETE FROM tasks WHERE job_id IN (SELECT id FROM jobs WHERE state = 'CANCELLED')");
             database.execSQL("UPDATE tasks SET state = 'QUEUED' WHERE state = 'RUNNING'");
             database.execSQL("UPDATE jobs SET state = 'QUEUED', updated_at = ? WHERE state = 'RUNNING'",
@@ -142,6 +171,22 @@ final class DownloadQueue extends SQLiteOpenHelper {
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
+        }
+    }
+
+    private static void linkInterrupted(SQLiteDatabase database, String slug) {
+        database.execSQL("""
+                INSERT OR IGNORE INTO job_items (job_id, slug)
+                SELECT job_id, slug FROM tasks WHERE slug = ? AND state = 'RUNNING'
+                """, new Object[]{slug});
+    }
+
+    private static boolean interruptedIndependent(SQLiteDatabase database, String slug) {
+        try (Cursor cursor = database.rawQuery("""
+                SELECT 1 FROM tasks WHERE slug = ? AND state = 'RUNNING'
+                AND (preexisting IS NULL OR preexisting != 0) LIMIT 1
+                """, new String[]{slug})) {
+            return cursor.moveToFirst();
         }
     }
 
@@ -201,6 +246,21 @@ final class DownloadQueue extends SQLiteOpenHelper {
         }
     }
 
+    void recordPreexisting(Task task, boolean preexisting) {
+        getWritableDatabase().execSQL("""
+                UPDATE tasks SET preexisting = COALESCE(preexisting, ?)
+                WHERE job_id = ? AND slug = ? AND state = 'RUNNING'
+                """, new Object[]{preexisting ? 1 : 0, task.jobId(), task.slug()});
+    }
+
+    private static boolean taskIndependent(SQLiteDatabase database, Task task) {
+        try (Cursor cursor = database.rawQuery("""
+                SELECT preexisting FROM tasks WHERE job_id = ? AND slug = ?
+                """, new String[]{Long.toString(task.jobId()), task.slug()})) {
+            return !cursor.moveToFirst() || cursor.isNull(0) || cursor.getInt(0) != 0;
+        }
+    }
+
     private static Task nextTask(SQLiteDatabase database, Set<String> busySlugs) {
         // A running or busy page in an earlier layer blocks only its own job.
         try (Cursor cursor = database.rawQuery("""
@@ -234,7 +294,8 @@ final class DownloadQueue extends SQLiteOpenHelper {
             }
             long now = System.currentTimeMillis();
             if (saved != null) {
-                saveItem(database, saved, now);
+                saveItem(database, saved, now, taskIndependent(database, task));
+                linkItem(database, task.jobId(), saved.slug());
             }
             // A completed worker can still contribute its saved article after cancellation.
             if (progress.state() != Downloads.State.CANCELLED) {
@@ -249,9 +310,16 @@ final class DownloadQueue extends SQLiteOpenHelper {
         }
     }
 
-    private static void saveItem(SQLiteDatabase database, Saved saved, long updatedAt) {
-        database.execSQL("INSERT OR REPLACE INTO items (slug, title, bytes, updated_at) VALUES (?, ?, ?, ?)",
-                new Object[]{saved.slug(), saved.title(), saved.bytes(), updatedAt});
+    private static void saveItem(SQLiteDatabase database, Saved saved, long updatedAt, boolean independent) {
+        database.execSQL("INSERT OR IGNORE INTO items (slug, title, bytes, updated_at, independent) VALUES (?, ?, ?, ?, ?)",
+                new Object[]{saved.slug(), saved.title(), saved.bytes(), updatedAt, independent ? 1 : 0});
+        database.execSQL("UPDATE items SET title = ?, bytes = ?, updated_at = ? WHERE slug = ?",
+                new Object[]{saved.title(), saved.bytes(), updatedAt, saved.slug()});
+    }
+
+    private static void linkItem(SQLiteDatabase database, long jobId, String slug) {
+        database.execSQL("INSERT OR IGNORE INTO job_items (job_id, slug) VALUES (?, ?)",
+                new Object[]{jobId, slug});
     }
 
     private static Progress readProgress(SQLiteDatabase database, Task task) {
@@ -340,7 +408,8 @@ final class DownloadQueue extends SQLiteOpenHelper {
             long now = System.currentTimeMillis();
             if (saved != null) {
                 // The text is already safe even if the remaining assets are paused.
-                saveItem(database, saved, now);
+                saveItem(database, saved, now, taskIndependent(database, task));
+                linkItem(database, task.jobId(), saved.slug());
             }
             ContentValues values = new ContentValues();
             values.put("state", "QUEUED");
@@ -394,10 +463,38 @@ final class DownloadQueue extends SQLiteOpenHelper {
         }
     }
 
-    boolean jobDeletionPending(long jobId) {
-        try (Cursor cursor = getReadableDatabase().rawQuery(
-                "SELECT 1 FROM deleting_jobs WHERE job_id = ?", new String[]{Long.toString(jobId)})) {
-            return cursor.moveToFirst();
+    List<Long> deletingJobIds() {
+        List<Long> ids = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT job_id FROM deleting_jobs", null)) {
+            while (cursor.moveToNext()) {
+                ids.add(cursor.getLong(0));
+            }
+        }
+        return ids;
+    }
+
+    void prepareDeleteJob(long jobId) {
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            database.execSQL("""
+                    INSERT OR IGNORE INTO deleting_job_items (job_id, slug)
+                    SELECT ?, owned.slug FROM job_items AS owned
+                    JOIN items ON items.slug = owned.slug
+                    WHERE owned.job_id = ? AND items.independent = 0
+                    AND NOT EXISTS (
+                        SELECT 1 FROM job_items AS other
+                        WHERE other.slug = owned.slug AND other.job_id != owned.job_id
+                        AND other.job_id NOT IN (SELECT job_id FROM deleting_jobs)
+                    )
+                    """, new Object[]{jobId, jobId});
+            database.execSQL("""
+                    INSERT OR IGNORE INTO deleting_items (slug, explicit)
+                    SELECT slug, 0 FROM deleting_job_items WHERE job_id = ?
+                    """, new Object[]{jobId});
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
         }
     }
 
@@ -405,6 +502,12 @@ final class DownloadQueue extends SQLiteOpenHelper {
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try {
+            try (Cursor cursor = database.rawQuery("""
+                    SELECT 1 FROM deleting_job_items JOIN deleting_items USING (slug)
+                    WHERE job_id = ? LIMIT 1
+                    """, new String[]{Long.toString(jobId)})) {
+                if (cursor.moveToFirst()) return false;
+            }
             clearTasks(database, jobId);
             boolean deleted = database.delete("jobs", "id = ?", new String[]{Long.toString(jobId)}) > 0;
             database.setTransactionSuccessful();
@@ -415,7 +518,38 @@ final class DownloadQueue extends SQLiteOpenHelper {
     }
 
     void beginDeleteItem(String slug) {
-        getWritableDatabase().execSQL("INSERT OR IGNORE INTO deleting_items (slug) VALUES (?)", new Object[]{slug});
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            database.execSQL("INSERT OR IGNORE INTO deleting_items (slug) VALUES (?)", new Object[]{slug});
+            database.execSQL("UPDATE deleting_items SET explicit = 1 WHERE slug = ?", new Object[]{slug});
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+    }
+
+    boolean cancelAutomaticDeletionIfOwned(String slug) {
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            int cancelled = database.delete("deleting_items", """
+                    slug = ? AND explicit = 0 AND (
+                        EXISTS (SELECT 1 FROM items WHERE slug = ? AND independent != 0)
+                        OR EXISTS (
+                            SELECT 1 FROM job_items WHERE slug = ?
+                            AND job_id NOT IN (SELECT job_id FROM deleting_jobs)
+                        )
+                    )
+                    """, new String[]{slug, slug, slug});
+            if (cancelled > 0) {
+                database.delete("deleting_job_items", "slug = ?", new String[]{slug});
+            }
+            database.setTransactionSuccessful();
+            return cancelled > 0;
+        } finally {
+            database.endTransaction();
+        }
     }
 
     List<String> deletingItems() {
@@ -434,6 +568,7 @@ final class DownloadQueue extends SQLiteOpenHelper {
         try {
             boolean deleted = database.delete("items", "slug = ?", new String[]{slug}) > 0;
             database.delete("deleting_items", "slug = ?", new String[]{slug});
+            database.delete("deleting_job_items", "slug = ?", new String[]{slug});
             database.setTransactionSuccessful();
             return deleted;
         } finally {

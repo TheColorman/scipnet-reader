@@ -170,7 +170,7 @@ final class Downloads {
     }
 
     /**
-     * Cancels remaining work and removes its history, retaining already downloaded articles.
+     * Cancels remaining work and removes its history and exclusively owned articles.
      * Once deletion is recorded, transient failures are retried and the callback waits for completion.
      */
     static void deleteJob(Context context, long id, Consumer<Boolean> result) {
@@ -214,7 +214,14 @@ final class Downloads {
             }
         }
         List<String> pendingItems;
+        List<Long> pendingJobs;
         try {
+            pendingJobs = queue.deletingJobIds();
+            for (long id : pendingJobs) {
+                if (!busyJobs.contains(id)) {
+                    queue.prepareDeleteJob(id);
+                }
+            }
             pendingItems = queue.deletingItems();
         } catch (RuntimeException exception) {
             Log.w(TAG, "Could not read pending article deletions", exception);
@@ -234,6 +241,10 @@ final class Downloads {
             }
             boolean success = false;
             try {
+                if (queue.cancelAutomaticDeletionIfOwned(slug)) {
+                    deletionBackoff.completed(slug);
+                    continue;
+                }
                 if (repository.deleteDownload(slug)) {
                     deletedFiles.add(slug);
                 }
@@ -252,21 +263,36 @@ final class Downloads {
                 }
             }
         }
-        for (Long id : new ArrayList<>(deletingJobs.keySet())) {
+        for (Long id : pendingJobs) {
             if (busyJobs.contains(id)) {
                 continue;
             }
             boolean success = false;
             try {
                 success = queue.deleteJob(id);
+                if (!success) {
+                    continue;
+                }
                 notifiedJobs.remove(id);
             } catch (RuntimeException exception) {
                 Log.w(TAG, "Could not delete download request", exception);
                 recovered = false;
+                scheduleRecovery();
                 return;
             }
-            for (Consumer<Boolean> callback : deletingJobs.remove(id)) {
-                answer(callback, success);
+            List<Consumer<Boolean>> callbacks = deletingJobs.remove(id);
+            if (callbacks != null) {
+                for (Consumer<Boolean> callback : callbacks) {
+                    answer(callback, success);
+                }
+            }
+        }
+        // A request that was already absent has no durable marker.
+        for (Long id : new ArrayList<>(deletingJobs.keySet())) {
+            if (!pendingJobs.contains(id) && !busyJobs.contains(id)) {
+                for (Consumer<Boolean> callback : deletingJobs.remove(id)) {
+                    answer(callback, false);
+                }
             }
         }
     }
@@ -340,20 +366,10 @@ final class Downloads {
 
     private void recover() {
         if (!recovered && !hasActiveWorkers()) {
-            Map<Long, Boolean> pendingJobs = new HashMap<>();
-            for (long id : deletingJobs.keySet()) {
-                pendingJobs.put(id, queue.jobDeletionPending(id));
-            }
             DownloadRecovery.Results results = DownloadRecovery.collect(queue.interruptedSlugs(),
                     repository::savedDownload,
                     (slug, exception) -> Log.w(TAG, "Could not read interrupted download " + slug, exception));
             queue.recover(results.saved(), results.unreadable());
-            for (Map.Entry<Long, Boolean> entry : pendingJobs.entrySet()) {
-                for (Consumer<Boolean> callback : deletingJobs.remove(entry.getKey())) {
-                    answer(callback, entry.getValue());
-                }
-                notifiedJobs.remove(entry.getKey());
-            }
             recovered = true;
             settleDeletions();
         }
@@ -485,6 +501,14 @@ final class Downloads {
             if (task == null) {
                 break;
             }
+            // Persist provenance before a worker can create a file. A crash before
+            // this point leaves NULL, which recovery treats conservatively.
+            try {
+                queue.recordPreexisting(task, repository.downloadMayExist(task.slug()));
+            } catch (RuntimeException failedWrite) {
+                recovered = false;
+                throw failedWrite;
+            }
             Worker worker = new Worker(slot, task);
             active[slot] = worker;
             busy.add(task.slug());
@@ -549,6 +573,16 @@ final class Downloads {
         active[worker.slot] = null;
         lastFinished[worker.slot] = SystemClock.elapsedRealtime();
         try {
+            if (saved == null && !skipped) {
+                // A write can succeed just before an interrupt or later I/O failure.
+                // Reconcile it before the running task (and its ownership) is cleared.
+                try {
+                    saved = repository.savedDownload(worker.task.slug());
+                } catch (IOException | RuntimeException unreadable) {
+                    recovered = false;
+                    throw new IllegalStateException("Could not reconcile downloaded article", unreadable);
+                }
+            }
             if (worker.reason() == Stop.PAUSE) {
                 queue.retry(worker.task, saved);
             } else {
