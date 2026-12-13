@@ -5,4 +5,4 @@ articles on your phone, download them offline, and track your progress.
 
 This project falls under the AI:X classification of [0rwx](https://0rwx.com/) model.
 
-[!AI:X logo](https://raw.githubusercontent.com/NamtaoProductions/0rwx.com/108078203f642cdfc03fdfdc98a0cdc1561e8fa3/static/AI-X-dark.svg)
+![AI:X logo](https://raw.githubusercontent.com/NamtaoProductions/0rwx.com/108078203f642cdfc03fdfdc98a0cdc1561e8fa3/static/AI-X-dark.svg)
