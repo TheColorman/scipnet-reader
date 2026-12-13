@@ -9,8 +9,10 @@ import android.util.Log;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,12 +43,18 @@ final class Downloads {
     private final Worker[] active = new Worker[DownloadSettings.MAX_PARALLELISM];
     private final long[] lastFinished = new long[DownloadSettings.MAX_PARALLELISM];
     private ScheduledFuture<?> wakeup;
+    private ScheduledFuture<?> deletionRetry;
+    private long deletionRetryAt;
+    private final DeletionBackoff deletionBackoff = new DeletionBackoff();
     private DownloadService service;
     private int serviceStartId;
     private boolean startingService;
     private boolean recovered;
     private boolean paused;
     private final Set<Long> notifiedJobs = new HashSet<>();
+    private final Map<String, List<Consumer<Boolean>>> deletingItems = new HashMap<>();
+    private final Map<Long, List<Consumer<Boolean>>> deletingJobs = new HashMap<>();
+    private final Set<String> deletedFiles = new HashSet<>();
 
     private Downloads(Context context) {
         this.context = context;
@@ -132,16 +140,149 @@ final class Downloads {
         });
     }
 
+    /**
+     * Completes on the main thread after any worker using this article has stopped.
+     * Pinned assets are shared without ownership records, so they cannot safely be removed here.
+     * Another queued request may subsequently download the same article again.
+     * Once deletion is recorded, transient failures are retried and the callback waits for completion.
+     */
+    static void deleteItem(Context context, String slug, Consumer<Boolean> result) {
+        Downloads downloads = get(context);
+        downloads.coordinator.execute(() -> {
+            try {
+                downloads.recover();
+                String target = WikiRepository.normalizePageTarget(slug);
+                if (target == null) {
+                    downloads.answer(result, false);
+                    return;
+                }
+                downloads.queue.beginDeleteItem(target);
+                downloads.deletingItems.computeIfAbsent(target, ignored -> new ArrayList<>()).add(result);
+            } catch (RuntimeException exception) {
+                Log.w(TAG, "Could not delete downloaded article", exception);
+                downloads.scheduleRecovery();
+                downloads.answer(result, false);
+                return;
+            }
+            downloads.settleDeletions();
+            downloads.post(downloads::dispatch);
+        });
+    }
+
+    /**
+     * Cancels remaining work and removes its history, retaining already downloaded articles.
+     * Once deletion is recorded, transient failures are retried and the callback waits for completion.
+     */
+    static void deleteJob(Context context, long id, Consumer<Boolean> result) {
+        Downloads downloads = get(context);
+        downloads.coordinator.execute(() -> {
+            try {
+                downloads.recover();
+                downloads.queue.beginDeleteJob(id);
+                downloads.deletingJobs.computeIfAbsent(id, ignored -> new ArrayList<>()).add(result);
+                for (Worker worker : downloads.active) {
+                    if (worker != null && worker.task.jobId() == id) {
+                        worker.stop(Stop.CANCEL);
+                    }
+                }
+            } catch (RuntimeException exception) {
+                Log.w(TAG, "Could not delete download request", exception);
+                downloads.scheduleRecovery();
+                downloads.answer(result, false);
+                return;
+            }
+            downloads.settleDeletions();
+            downloads.post(downloads::dispatch);
+        });
+    }
+
+    private void answer(Consumer<Boolean> result, boolean success) {
+        context.getMainExecutor().execute(() -> result.accept(success));
+    }
+
+    private void settleDeletions() {
+        // A failed worker write may still need its task to reconcile a saved file.
+        if (!recovered) {
+            return;
+        }
+        Set<String> busySlugs = new HashSet<>();
+        Set<Long> busyJobs = new HashSet<>();
+        for (Worker worker : active) {
+            if (worker != null) {
+                busySlugs.add(worker.task.slug());
+                busyJobs.add(worker.task.jobId());
+            }
+        }
+        List<String> pendingItems;
+        try {
+            pendingItems = queue.deletingItems();
+        } catch (RuntimeException exception) {
+            Log.w(TAG, "Could not read pending article deletions", exception);
+            recovered = false;
+            scheduleRecovery();
+            return;
+        }
+        for (String slug : pendingItems) {
+            if (busySlugs.contains(slug)) {
+                continue;
+            }
+            long now = SystemClock.elapsedRealtime();
+            long remaining = deletionBackoff.remaining(slug, now);
+            if (remaining > 0) {
+                scheduleDeletionRetry(remaining);
+                continue;
+            }
+            boolean success = false;
+            try {
+                if (repository.deleteDownload(slug)) {
+                    deletedFiles.add(slug);
+                }
+                boolean metadata = queue.finishDeleteItem(slug);
+                success = deletedFiles.remove(slug) || metadata;
+                deletionBackoff.completed(slug);
+            } catch (IOException | RuntimeException exception) {
+                Log.w(TAG, "Could not delete downloaded article", exception);
+                scheduleDeletionRetry(deletionBackoff.failed(slug, now));
+                continue;
+            }
+            List<Consumer<Boolean>> callbacks = deletingItems.remove(slug);
+            if (callbacks != null) {
+                for (Consumer<Boolean> callback : callbacks) {
+                    answer(callback, success);
+                }
+            }
+        }
+        for (Long id : new ArrayList<>(deletingJobs.keySet())) {
+            if (busyJobs.contains(id)) {
+                continue;
+            }
+            boolean success = false;
+            try {
+                success = queue.deleteJob(id);
+                notifiedJobs.remove(id);
+            } catch (RuntimeException exception) {
+                Log.w(TAG, "Could not delete download request", exception);
+                recovered = false;
+                return;
+            }
+            for (Consumer<Boolean> callback : deletingJobs.remove(id)) {
+                answer(callback, success);
+            }
+        }
+    }
+
     static void snapshot(Context context, Consumer<Snapshot> result) {
         Downloads downloads = get(context);
         downloads.coordinator.execute(() -> {
             Snapshot snapshot = null;
             try {
+                downloads.recover();
                 long bytes = downloads.repository.downloadStorageBytes()
                         + WikiOfflineAssets.storedBytes(downloads.context);
                 snapshot = downloads.queue.snapshot(bytes);
             } catch (IOException | RuntimeException exception) {
                 Log.w(TAG, "Could not read downloads", exception);
+                downloads.scheduleRecovery();
             }
             Snapshot answer = snapshot;
             downloads.context.getMainExecutor().execute(() -> result.accept(answer));
@@ -199,9 +340,51 @@ final class Downloads {
 
     private void recover() {
         if (!recovered && !hasActiveWorkers()) {
-            queue.recover();
+            Map<Long, Boolean> pendingJobs = new HashMap<>();
+            for (long id : deletingJobs.keySet()) {
+                pendingJobs.put(id, queue.jobDeletionPending(id));
+            }
+            DownloadRecovery.Results results = DownloadRecovery.collect(queue.interruptedSlugs(),
+                    repository::savedDownload,
+                    (slug, exception) -> Log.w(TAG, "Could not read interrupted download " + slug, exception));
+            queue.recover(results.saved(), results.unreadable());
+            for (Map.Entry<Long, Boolean> entry : pendingJobs.entrySet()) {
+                for (Consumer<Boolean> callback : deletingJobs.remove(entry.getKey())) {
+                    answer(callback, entry.getValue());
+                }
+                notifiedJobs.remove(entry.getKey());
+            }
             recovered = true;
+            settleDeletions();
         }
+    }
+
+    private void scheduleDeletionRetry(long delay) {
+        long at = SystemClock.elapsedRealtime() + delay;
+        if (deletionRetry != null && !deletionRetry.isDone()) {
+            if (deletionRetryAt <= at) {
+                return;
+            }
+            deletionRetry.cancel(false);
+        }
+        deletionRetryAt = at;
+        deletionRetry = coordinator.schedule(() -> {
+            deletionRetry = null;
+            try {
+                recover();
+                if (recovered) {
+                    settleDeletions();
+                } else {
+                    scheduleDeletionRetry(TimeUnit.SECONDS.toMillis(5));
+                }
+                startServiceIfNeeded();
+                dispatch();
+            } catch (RuntimeException exception) {
+                Log.w(TAG, "Could not retry article deletion", exception);
+                scheduleRecovery();
+                scheduleDeletionRetry(TimeUnit.SECONDS.toMillis(5));
+            }
+        }, delay, TimeUnit.MILLISECONDS);
     }
 
     private boolean hasActiveWorkers() {
@@ -263,6 +446,7 @@ final class Downloads {
                 busy.add(worker.task.slug());
             }
         }
+        busy.addAll(deletingItems.keySet());
         if (!recovered) {
             scheduleRecovery();
             return;
@@ -375,6 +559,9 @@ final class Downloads {
             recovered = false;
             throw failedWrite;
         } finally {
+            if (recovered) {
+                settleDeletions();
+            }
             dispatch();
         }
     }

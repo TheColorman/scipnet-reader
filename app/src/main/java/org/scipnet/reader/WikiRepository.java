@@ -252,8 +252,43 @@ final class WikiRepository {
     }
 
     long downloadStorageBytes() throws IOException {
+        return downloadStorageBytes(directory);
+    }
+
+    static long downloadStorageBytes(Path directory) throws IOException {
         synchronized (DOWNLOAD_STORAGE) {
             return downloadedBytes(directory.resolve("downloads"));
+        }
+    }
+
+    DownloadQueue.Saved savedDownload(String slug) throws IOException {
+        Path file = downloadFile(slug);
+        long bytes;
+        try {
+            bytes = Files.size(file);
+        } catch (NoSuchFileException missing) {
+            return null;
+        }
+        Page page = readLocalArticle(slug, file);
+        return new DownloadQueue.Saved(slug, page.title(), bytes);
+    }
+
+    boolean deleteDownload(String slug) throws IOException {
+        return deleteDownload(directory, slug);
+    }
+
+    static boolean deleteDownload(Path directory, String slug) throws IOException {
+        String normalized = normalizePageTarget(slug);
+        if (normalized == null) {
+            throw new IOException("Invalid download target");
+        }
+        synchronized (DOWNLOAD_STORAGE) {
+            Path folder = directory.resolve("downloads");
+            try {
+                return Files.deleteIfExists(folder.resolve(normalized.replace('/', '@') + ".json"));
+            } finally {
+                DOWNLOAD_BYTES.remove(folder);
+            }
         }
     }
 

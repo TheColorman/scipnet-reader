@@ -24,7 +24,7 @@ final class DownloadQueue extends SQLiteOpenHelper {
     DownloadQueue(Context context) {
         super(context.getApplicationContext(),
                 new File(context.getApplicationContext().getNoBackupFilesDir(), "downloads.db").getPath(),
-                null, 1);
+                null, 3);
     }
 
     @Override
@@ -80,17 +80,62 @@ final class DownloadQueue extends SQLiteOpenHelper {
                     updated_at INTEGER NOT NULL
                 )
                 """);
+        createDeletingJobs(database);
+        createDeletionRecovery(database);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase database, int previous, int current) {
-        throw new IllegalStateException("No migration from download queue version " + previous);
+        if (previous == 1) {
+            createDeletingJobs(database);
+        }
+        if (previous == 1 || previous == 2) {
+            createDeletionRecovery(database);
+        } else {
+            throw new IllegalStateException("No migration from download queue version " + previous);
+        }
     }
 
-    void recover() {
+    private static void createDeletingJobs(SQLiteDatabase database) {
+        database.execSQL("CREATE TABLE deleting_jobs (job_id INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE)");
+    }
+
+    private static void createDeletionRecovery(SQLiteDatabase database) {
+        database.execSQL("CREATE TABLE deleting_items (slug TEXT PRIMARY KEY NOT NULL)");
+        database.execSQL("CREATE TABLE job_sequence (last_id INTEGER NOT NULL)");
+        // The time-based floor separates migrated jobs from previously deleted legacy IDs.
+        database.execSQL("INSERT INTO job_sequence SELECT MAX(COALESCE(MAX(id), 0), ?) FROM jobs",
+                new Object[]{System.currentTimeMillis() * 1000});
+    }
+
+    List<String> interruptedSlugs() {
+        List<String> slugs = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery("""
+                SELECT DISTINCT slug FROM tasks WHERE state = 'RUNNING'
+                """, null)) {
+            while (cursor.moveToNext()) {
+                slugs.add(cursor.getString(0));
+            }
+        }
+        return slugs;
+    }
+
+    void recover(List<Saved> completed, List<String> unreadable) {
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try {
+            for (Saved saved : completed) {
+                saveItem(database, saved, System.currentTimeMillis());
+            }
+            for (String slug : unreadable) {
+                // Preserve any existing metadata; otherwise keep the file discoverable.
+                database.execSQL("""
+                        INSERT OR IGNORE INTO items (slug, title, bytes, updated_at) VALUES (?, ?, 0, ?)
+                        """, new Object[]{slug, slug, System.currentTimeMillis()});
+            }
+            database.execSQL("DELETE FROM tasks WHERE job_id IN (SELECT job_id FROM deleting_jobs)");
+            database.execSQL("DELETE FROM jobs WHERE id IN (SELECT job_id FROM deleting_jobs)");
+            database.execSQL("DELETE FROM tasks WHERE job_id IN (SELECT id FROM jobs WHERE state = 'CANCELLED')");
             database.execSQL("UPDATE tasks SET state = 'QUEUED' WHERE state = 'RUNNING'");
             database.execSQL("UPDATE jobs SET state = 'QUEUED', updated_at = ? WHERE state = 'RUNNING'",
                     new Object[]{System.currentTimeMillis()});
@@ -114,6 +159,15 @@ final class DownloadQueue extends SQLiteOpenHelper {
             }
 
             ContentValues values = new ContentValues();
+            database.execSQL("UPDATE job_sequence SET last_id = last_id + 1 WHERE last_id < 9223372036854775807");
+            long nextId;
+            try (Cursor cursor = database.rawQuery("SELECT last_id FROM job_sequence", null)) {
+                if (!cursor.moveToFirst() || cursor.getLong(0) == Long.MAX_VALUE) {
+                    throw new IllegalStateException("Download job IDs exhausted");
+                }
+                nextId = cursor.getLong(0);
+            }
+            values.put("id", nextId);
             values.put("slug", slug);
             values.put("title", title);
             values.put("depth", depth);
@@ -157,6 +211,7 @@ final class DownloadQueue extends SQLiteOpenHelper {
                     WHERE earlier.job_id = task.job_id AND earlier.distance < task.distance
                         AND earlier.state IN ('QUEUED', 'RUNNING')
                 )
+                AND NOT EXISTS (SELECT 1 FROM deleting_items WHERE slug = task.slug)
                 ORDER BY task.job_id, task.distance, task.rowid
                 """, null)) {
             while (cursor.moveToNext()) {
@@ -184,6 +239,9 @@ final class DownloadQueue extends SQLiteOpenHelper {
             // A completed worker can still contribute its saved article after cancellation.
             if (progress.state() != Downloads.State.CANCELLED) {
                 finishTask(database, task, progress, saved, links, assetsComplete, storageFull, skipped, now);
+            } else {
+                database.delete("tasks", "job_id = ? AND slug = ?",
+                        new String[]{Long.toString(task.jobId()), task.slug()});
             }
             database.setTransactionSuccessful();
         } finally {
@@ -271,6 +329,10 @@ final class DownloadQueue extends SQLiteOpenHelper {
         database.execSQL("DELETE FROM tasks WHERE job_id = ?", new Object[]{jobId});
     }
 
+    private static void clearNonRunningTasks(SQLiteDatabase database, long jobId) {
+        database.execSQL("DELETE FROM tasks WHERE job_id = ? AND state != 'RUNNING'", new Object[]{jobId});
+    }
+
     void retry(Task task, Saved saved) {
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
@@ -307,9 +369,73 @@ final class DownloadQueue extends SQLiteOpenHelper {
             values.put("updated_at", System.currentTimeMillis());
             if (database.update("jobs", values, "id = ? AND state IN ('QUEUED', 'RUNNING')",
                     new String[]{Long.toString(jobId)}) > 0) {
-                clearTasks(database, jobId);
+                clearNonRunningTasks(database, jobId);
             }
             database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+    }
+
+    void beginDeleteJob(long jobId) {
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            database.execSQL("INSERT OR IGNORE INTO deleting_jobs (job_id) SELECT id FROM jobs WHERE id = ?",
+                    new Object[]{jobId});
+            database.execSQL("""
+                    UPDATE jobs SET state = 'CANCELLED', pending = 0, updated_at = ?
+                    WHERE id = ? AND state IN ('QUEUED', 'RUNNING')
+                    """, new Object[]{System.currentTimeMillis(), jobId});
+            clearNonRunningTasks(database, jobId);
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+    }
+
+    boolean jobDeletionPending(long jobId) {
+        try (Cursor cursor = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM deleting_jobs WHERE job_id = ?", new String[]{Long.toString(jobId)})) {
+            return cursor.moveToFirst();
+        }
+    }
+
+    boolean deleteJob(long jobId) {
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            clearTasks(database, jobId);
+            boolean deleted = database.delete("jobs", "id = ?", new String[]{Long.toString(jobId)}) > 0;
+            database.setTransactionSuccessful();
+            return deleted;
+        } finally {
+            database.endTransaction();
+        }
+    }
+
+    void beginDeleteItem(String slug) {
+        getWritableDatabase().execSQL("INSERT OR IGNORE INTO deleting_items (slug) VALUES (?)", new Object[]{slug});
+    }
+
+    List<String> deletingItems() {
+        List<String> slugs = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT slug FROM deleting_items", null)) {
+            while (cursor.moveToNext()) {
+                slugs.add(cursor.getString(0));
+            }
+        }
+        return slugs;
+    }
+
+    boolean finishDeleteItem(String slug) {
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            boolean deleted = database.delete("items", "slug = ?", new String[]{slug}) > 0;
+            database.delete("deleting_items", "slug = ?", new String[]{slug});
+            database.setTransactionSuccessful();
+            return deleted;
         } finally {
             database.endTransaction();
         }
@@ -326,7 +452,11 @@ final class DownloadQueue extends SQLiteOpenHelper {
         SQLiteDatabase database = getReadableDatabase();
         List<Downloads.Item> items = new ArrayList<>();
         try (Cursor cursor = database.rawQuery(
-                "SELECT slug, title, updated_at, bytes FROM items ORDER BY updated_at DESC, slug", null)) {
+                """
+                SELECT slug, title, updated_at, bytes FROM items
+                WHERE slug NOT IN (SELECT slug FROM deleting_items)
+                ORDER BY updated_at DESC, slug
+                """, null)) {
             while (cursor.moveToNext()) {
                 long itemBytes = cursor.getLong(3);
                 items.add(new Downloads.Item(cursor.getString(0), cursor.getString(1), cursor.getLong(2), itemBytes));
@@ -336,11 +466,13 @@ final class DownloadQueue extends SQLiteOpenHelper {
         try (Cursor cursor = database.rawQuery("""
                 WITH recent_history AS (
                     SELECT * FROM jobs WHERE state NOT IN ('QUEUED', 'RUNNING')
+                        AND id NOT IN (SELECT job_id FROM deleting_jobs)
                     ORDER BY updated_at DESC, id DESC LIMIT 30
                 )
                 SELECT id, slug, title, depth, state, saved, failed, pending, limited, updated_at
                 FROM (
                     SELECT * FROM jobs WHERE state IN ('QUEUED', 'RUNNING')
+                        AND id NOT IN (SELECT job_id FROM deleting_jobs)
                     UNION ALL SELECT * FROM recent_history
                 )
                 ORDER BY updated_at DESC, id DESC
