@@ -32,7 +32,7 @@
     <string name="downloads_delete_page_title">Delete saved page?</string>
     <string name="downloads_delete_page_message">The saved copy of “%1$s” will be deleted. Your reading history will be kept. An active request may download it again.</string>
     <string name="downloads_delete_job_title">Delete download request?</string>
-    <string name="downloads_delete_job_message">“%1$s” will be removed from requests. Any remaining work will be cancelled; already saved pages will be kept.</string>
+    <string name="downloads_delete_job_message">“%1$s” and its saved pages will be deleted, except pages also saved by another request. Any remaining work will be cancelled. Pages from older requests may be kept because their history was not recorded.</string>
     <string name="downloads_delete_failed">Could not delete the download. Please try again.</string>
 
     <string name="download_settings_title">Download settings</string>
