@@ -1,14 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="background">#000000</color>
-    <color name="surface">#121212</color>
-    <color name="border">#333333</color>
-    <color name="accent">#FFFFFF</color>
-    <color name="text_primary">#F5F5F5</color>
-    <color name="text_secondary">#B8B8B8</color>
-    <color name="highlight">#26FFFFFF</color>
-
-    <style name="Theme.ScipnetReader" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.ScipnetReader" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorBackground">@color/background</item>
         <item name="android:colorBackgroundFloating">@color/surface</item>
         <item name="android:windowBackground">@color/background</item>
@@ -16,6 +8,8 @@
         <item name="android:navigationBarColor">@color/background</item>
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:colorControlHighlight">@color/highlight</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:fontFamily">@font/inter</item>
     </style>
 

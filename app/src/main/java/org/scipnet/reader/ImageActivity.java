@@ -1,6 +1,5 @@
 package org.scipnet.reader;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -28,7 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-public final class ImageActivity extends Activity {
+public final class ImageActivity extends AppearanceActivity {
     private static final String EXTRA_FILE = "org.scipnet.reader.IMAGE_FILE";
     private static final String EXTRA_MIME = "org.scipnet.reader.IMAGE_MIME";
     private static final String EXTRA_DESCRIPTION = "org.scipnet.reader.IMAGE_DESCRIPTION";
@@ -81,6 +80,9 @@ public final class ImageActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         WindowInsetsController controller = getWindow().getInsetsController();
+        // Transient system bars overlay the deliberately black image canvas.
+        controller.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         controller.setSystemBarsBehavior(
                 WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         controller.hide(WindowInsets.Type.systemBars());

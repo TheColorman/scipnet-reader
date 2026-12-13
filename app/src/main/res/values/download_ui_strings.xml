@@ -37,6 +37,10 @@
 
     <string name="download_settings_title">Download settings</string>
     <string name="profile_settings">Settings</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="appearance_system">System</string>
+    <string name="appearance_light">Light</string>
+    <string name="appearance_dark">Dark</string>
     <string name="settings_save">Save</string>
     <string name="settings_default_depth">Default download depth</string>
     <string name="settings_default_depth_summary">0 saves only the current page. Each additional level follows links one step farther.</string>

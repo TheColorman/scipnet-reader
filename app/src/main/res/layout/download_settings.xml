@@ -14,6 +14,42 @@
             style="@style/ArchiveSecondary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:text="@string/settings_appearance"
+            android:textColor="@color/text_primary" />
+
+        <RadioGroup
+            android:id="@+id/settings_appearance"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+            <RadioButton
+                android:id="@+id/appearance_system"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/appearance_system" />
+            <RadioButton
+                android:id="@+id/appearance_light"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/appearance_light" />
+            <RadioButton
+                android:id="@+id/appearance_dark"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/appearance_dark" />
+        </RadioGroup>
+
+        <TextView
+            style="@style/ArchiveLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/download_settings_title" />
+
+        <TextView
+            style="@style/ArchiveSecondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:labelFor="@id/settings_depth"
             android:text="@string/settings_default_depth"
             android:textColor="@color/text_primary" />

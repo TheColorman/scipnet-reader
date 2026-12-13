@@ -1,6 +1,5 @@
 package org.scipnet.reader;
 
-import android.app.Activity;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
@@ -9,7 +8,7 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toolbar;
 
-public final class HistoryActivity extends Activity {
+public final class HistoryActivity extends AppearanceActivity {
     private ArrayAdapter<ReadingHistory.Entry> entries;
     private TextView status;
     private int loadGeneration;

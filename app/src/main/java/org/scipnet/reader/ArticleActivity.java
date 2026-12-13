@@ -1,7 +1,6 @@
 package org.scipnet.reader;
 
 import android.Manifest;
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -28,7 +27,7 @@ import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class ArticleActivity extends Activity {
+public final class ArticleActivity extends AppearanceActivity {
     private static final String TAG = "ScipnetReader";
     private static final String EXTRA_SLUG = "org.scipnet.reader.SLUG";
     private static final String EXTRA_TITLE = "org.scipnet.reader.TITLE";
@@ -46,6 +45,7 @@ public final class ArticleActivity extends Activity {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Runnable checkProgress = this::checkReadingProgress;
+    private final Runnable checkGate = this::checkGate;
     private final Runnable finishReader = this::finishReader;
     private WikiRepository repository;
     private WikiRepository.Page page;
@@ -64,6 +64,8 @@ public final class ArticleActivity extends Activity {
     private boolean loadingImage;
     private boolean resumed;
     private boolean articleReady;
+    private boolean scrollRestored;
+    private boolean awaitingGate;
     private boolean articleVisible;
     private boolean checkingProgress;
     private boolean visitQueued;
@@ -142,6 +144,7 @@ public final class ArticleActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        scheduleGateCheck();
         textSize = getSharedPreferences("reader", MODE_PRIVATE).getInt(TEXT_SIZE, DEFAULT_SIZE);
         applyTextSize();
         scheduleProgressCheck(0);
@@ -155,6 +158,7 @@ public final class ArticleActivity extends Activity {
         resumed = false;
         if (webView != null) {
             webView.removeCallbacks(checkProgress);
+            webView.removeCallbacks(checkGate);
         }
         super.onPause();
     }
@@ -167,7 +171,7 @@ public final class ArticleActivity extends Activity {
         state.putString("download_title", pendingDownloadTitle);
         state.putInt("download_depth", pendingDownloadDepth);
         if (webView != null) {
-            state.putInt(SCROLL_Y, page == null ? restoredScrollY : webView.getScrollY());
+            state.putInt(SCROLL_Y, scrollRestored ? webView.getScrollY() : restoredScrollY);
         }
     }
 
@@ -202,6 +206,7 @@ public final class ArticleActivity extends Activity {
         worker.shutdownNow();
         if (renderer != null) {
             webView.removeCallbacks(finishReader);
+            webView.removeCallbacks(checkGate);
             renderer.close();
         }
         super.onDestroy();
@@ -337,7 +342,13 @@ public final class ArticleActivity extends Activity {
         download.setEnabled(true);
         applyTextSize();
         renderer.show(loaded.slug(), sourceUrl, loaded.html(), fragment, restoredScrollY,
-                loaded.hub() ? null : warning -> {
+                warning -> {
+                    scrollRestored = !warning;
+                    awaitingGate = warning;
+                    scheduleGateCheck();
+                    if (loaded.hub()) {
+                        return;
+                    }
                     articleReady = true;
                     articleVisible = !warning;
                     if (resumed && articleVisible) {
@@ -351,6 +362,37 @@ public final class ArticleActivity extends Activity {
 
     private boolean trackProgress() {
         return resumed && canRecordProgress();
+    }
+
+    private void scheduleGateCheck() {
+        if (resumed && awaitingGate && webView != null) {
+            webView.removeCallbacks(checkGate);
+            webView.postDelayed(checkGate, PROGRESS_INTERVAL_MS);
+        }
+    }
+
+    private void checkGate() {
+        if (!resumed || !awaitingGate || isDestroyed()) {
+            return;
+        }
+        // The local compatibility script reveals the gate and restores its scroll
+        // synchronously on Continue. This read-only query needs no native bridge.
+        webView.evaluateJavascript("""
+                (() => {
+                    const gate = document.querySelector('[data-scipnet-gated]');
+                    return !!gate && !gate.hasAttribute('data-scipnet-hidden');
+                })()
+                """, revealed -> {
+            if (isDestroyed() || !awaitingGate) {
+                return;
+            }
+            if ("true".equals(revealed)) {
+                awaitingGate = false;
+                scrollRestored = true;
+            } else {
+                scheduleGateCheck();
+            }
+        });
     }
 
     private boolean canRecordProgress() {

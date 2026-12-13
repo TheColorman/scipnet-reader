@@ -1,6 +1,5 @@
 package org.scipnet.reader;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.ConnectivityManager;
@@ -38,9 +37,14 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends AppearanceActivity {
     private static final String TAG = "ScipnetCatalog";
     private static final String DESTINATION = "destination";
+    private static final String SETTINGS_STATE = "settings_state";
+    private static final String SETTINGS_DEPTH = "depth";
+    private static final String SETTINGS_PARALLELISM = "parallelism";
+    private static final String SETTINGS_COOLDOWN = "cooldown";
+    private static final String SETTINGS_APPEARANCE = "appearance";
     private static final long DOWNLOAD_REFRESH_MS = 1_000;
     private static final Pattern SERIES = Pattern.compile("scp-series(?:-([0-9]{1,3}))?");
     private static final List<String> DISCOVERY = List.of(
@@ -97,6 +101,7 @@ public final class MainActivity extends Activity {
     private boolean networkLostDuringLoad;
     private boolean refreshPending;
     private boolean hasCatalogData;
+    private AlertDialog settingsDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -112,7 +117,7 @@ public final class MainActivity extends Activity {
         profileStatus = profileHeader.findViewById(R.id.profile_recent_status);
         TextView settings = profileHeader.findViewById(R.id.settings_button);
         settings.setText(R.string.profile_settings);
-        settings.setOnClickListener(view -> showDownloadSettings());
+        settings.setOnClickListener(view -> showSettings(null));
         TextView history = profileHeader.findViewById(R.id.history_button);
         history.setText(R.string.history_title);
         history.setOnClickListener(view -> startActivity(new Intent(this, HistoryActivity.class)));
@@ -132,6 +137,9 @@ public final class MainActivity extends Activity {
 
         catalogView = findViewById(R.id.catalog);
         catalogEmpty = findViewById(R.id.catalog_empty);
+        if (savedInstanceState != null && savedInstanceState.containsKey(SETTINGS_STATE)) {
+            showSettings(savedInstanceState.getBundle(SETTINGS_STATE));
+        }
     }
 
     @Override
@@ -169,6 +177,20 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt(DESTINATION, navigation.getCheckedRadioButtonId());
+        if (settingsDialog != null && settingsDialog.isShowing()) {
+            Bundle settings = new Bundle();
+            settings.putString(SETTINGS_DEPTH, settingsText(R.id.settings_depth));
+            settings.putString(SETTINGS_PARALLELISM, settingsText(R.id.settings_parallelism));
+            settings.putString(SETTINGS_COOLDOWN, settingsText(R.id.settings_cooldown));
+            RadioGroup appearance = settingsDialog.findViewById(R.id.settings_appearance);
+            settings.putInt(SETTINGS_APPEARANCE, appearance.getCheckedRadioButtonId());
+            state.putBundle(SETTINGS_STATE, settings);
+        }
+    }
+
+    private String settingsText(int id) {
+        EditText field = settingsDialog.findViewById(id);
+        return field.getText().toString();
     }
 
     @Override
@@ -444,20 +466,39 @@ public final class MainActivity extends Activity {
         requestDownloads();
     }
 
-    private void showDownloadSettings() {
+    private void showSettings(Bundle savedState) {
         DownloadSettings current = DownloadSettings.read(this);
         View form = getLayoutInflater().inflate(R.layout.download_settings, null);
+        RadioGroup appearance = form.findViewById(R.id.settings_appearance);
+        int selected = switch (Appearance.read(this)) {
+            case Appearance.LIGHT -> R.id.appearance_light;
+            case Appearance.DARK -> R.id.appearance_dark;
+            default -> R.id.appearance_system;
+        };
+        appearance.check(selected);
         EditText depth = settingsField(form, R.id.settings_depth, current.depth(), 0, DownloadSettings.MAX_DEPTH);
         EditText parallelism = settingsField(form, R.id.settings_parallelism, current.parallelism(),
                 1, DownloadSettings.MAX_PARALLELISM);
         EditText cooldown = settingsField(form, R.id.settings_cooldown, current.cooldownSeconds(),
                 0, DownloadSettings.MAX_COOLDOWN_SECONDS);
+        if (savedState != null) {
+            depth.setText(savedState.getString(SETTINGS_DEPTH, ""));
+            parallelism.setText(savedState.getString(SETTINGS_PARALLELISM, ""));
+            cooldown.setText(savedState.getString(SETTINGS_COOLDOWN, ""));
+            appearance.check(savedState.getInt(SETTINGS_APPEARANCE, selected));
+        }
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(R.string.download_settings_title)
+                .setTitle(R.string.profile_settings)
                 .setView(form)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.settings_save, null)
                 .create();
+        settingsDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (settingsDialog == dialog) {
+                settingsDialog = null;
+            }
+        });
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -467,7 +508,15 @@ public final class MainActivity extends Activity {
             if (depthValue >= 0 && parallelismValue >= 0 && cooldownValue >= 0) {
                 new DownloadSettings(depthValue, parallelismValue, cooldownValue).save(this);
                 Downloads.resume(this);
+                int mode = appearance.getCheckedRadioButtonId() == R.id.appearance_light ? Appearance.LIGHT
+                        : appearance.getCheckedRadioButtonId() == R.id.appearance_dark ? Appearance.DARK
+                        : Appearance.SYSTEM;
+                boolean changed = mode != Appearance.read(this);
+                Appearance.save(this, mode);
                 dialog.dismiss();
+                if (changed) {
+                    recreate();
+                }
             }
         });
     }
