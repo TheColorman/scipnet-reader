@@ -27,6 +27,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       ../../../app/build.gradle
       ../../../app/src
       ../../../settings.gradle
+      ../../../gradle.properties
     ];
   };
   nativeBuildInputs = [

@@ -35,6 +35,7 @@ public final class ArticleActivity extends AppearanceActivity {
     private static final String SCROLL_Y = "reader_scroll_y";
     private static final String OPENED_AT = "opened_at";
     private static final String TEXT_SIZE = "text_size";
+    private static final String ORIGINAL_COLORS = "original_colors:";
     private static final int DEFAULT_SIZE = 100;
     private static final int MIN_SIZE = 60;
     private static final int MAX_SIZE = 220;
@@ -135,6 +136,7 @@ public final class ArticleActivity extends AppearanceActivity {
                 showImage(url, referer);
             }
         });
+        renderer.setOriginalColors(originalColors());
         findViewById(R.id.retry_page).setOnClickListener(view -> loadPage());
         findViewById(R.id.open_source).setOnClickListener(view -> openBrowser(sourceLink()));
         loadPage();
@@ -218,6 +220,15 @@ public final class ArticleActivity extends AppearanceActivity {
         toolbar.setTitle(title);
         toolbar.setNavigationOnClickListener(view -> finish());
         Menu menu = toolbar.getMenu();
+        menu.add(R.string.original_article_colors).setCheckable(true)
+                .setChecked(originalColors()).setOnMenuItemClickListener(item -> {
+                    boolean original = !item.isChecked();
+                    item.setChecked(original);
+                    getSharedPreferences("reader", MODE_PRIVATE).edit()
+                            .putBoolean(ORIGINAL_COLORS + slug, original).apply();
+                    renderer.setOriginalColors(original);
+                    return true;
+                });
         MenuItem size = menu.add(R.string.text_size);
         size.setIcon(R.drawable.ic_text_size);
         size.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
@@ -245,6 +256,10 @@ public final class ArticleActivity extends AppearanceActivity {
             saveReadingHistory(true, true);
             return true;
         });
+    }
+
+    private boolean originalColors() {
+        return getSharedPreferences("reader", MODE_PRIVATE).getBoolean(ORIGINAL_COLORS + slug, false);
     }
 
     private void showTextSizeControls() {

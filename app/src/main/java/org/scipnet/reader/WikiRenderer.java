@@ -1,6 +1,10 @@
 package org.scipnet.reader;
 
 import android.content.Context;
+import android.content.res.Configuration;
+import android.util.TypedValue;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewFeature;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
@@ -74,6 +78,9 @@ final class WikiRenderer {
     private int restoreScrollY;
     private Consumer<Boolean> onArticleReady;
     private boolean closed;
+    private boolean originalColors;
+    private boolean lightPage;
+    private final boolean supportsDarkening;
 
     @SuppressWarnings("deprecation")  // Keep the legacy file-origin settings explicitly disabled.
     WikiRenderer(Context context, WebView view, Navigation navigation) {
@@ -96,6 +103,9 @@ final class WikiRenderer {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(true);
         settings.setMediaPlaybackRequiresUserGesture(true);
+        supportsDarkening = WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING);
+        view.setForceDarkAllowed(false);
+        applyArticleDarkening();
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
         view.setWebViewClient(new Client());
     }
@@ -124,6 +134,8 @@ final class WikiRenderer {
                 view.post(() -> {
                     if (!closed && requested == generation) {
                         view.stopLoading();
+                        lightPage = false;
+                        applyArticleDarkening();
                         page = document;
                         onArticleReady = notifyReady;
                         restoreScrollY = document.hasArticleWarning ? 0 : scrollY;
@@ -149,6 +161,23 @@ final class WikiRenderer {
 
     void setTextZoom(int percent) {
         view.getSettings().setTextZoom(percent);
+    }
+
+    void setOriginalColors(boolean originalColors) {
+        this.originalColors = originalColors;
+        applyArticleDarkening();
+    }
+
+    private void applyArticleDarkening() {
+        if (supportsDarkening) {
+            boolean dark = (view.getContext().getResources().getConfiguration().uiMode
+                    & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            TypedValue lightTheme = new TypedValue();
+            dark &= view.getContext().getTheme().resolveAttribute(
+                    android.R.attr.isLightTheme, lightTheme, true) && lightTheme.data == 0;
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.getSettings(),
+                    ArticleDarkening.allowed(true, dark, originalColors, lightPage));
+        }
     }
 
     void close() {
@@ -182,6 +211,15 @@ final class WikiRenderer {
             WikiDocument document = page;
             if (document == null || !(document.page.equals(url) || url.startsWith(document.page + "#"))) {
                 return;
+            }
+            long requested = generation;
+            if (supportsDarkening) {
+                webView.evaluateJavascript(ArticleDarkening.LIGHT_PAGE, result -> {
+                    if (!closed && requested == generation && page == document) {
+                        lightPage = "true".equals(result);
+                        applyArticleDarkening();
+                    }
+                });
             }
             int scrollY = restoreScrollY;
             restoreScrollY = 0;

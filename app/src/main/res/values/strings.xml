@@ -27,6 +27,7 @@
     <string name="page_unavailable">This page is not saved and could not be loaded. Check your connection or open it on the Wiki.</string>
     <string name="retry_page">Try again</string>
     <string name="text_size">Text size</string>
+    <string name="original_article_colors">Disable automatic darkening</string>
     <string name="text_smaller">Decrease text size</string>
     <string name="text_larger">Increase text size</string>
     <string name="text_reset">Reset</string>
