@@ -10,7 +10,6 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -35,7 +34,6 @@ final class SearchScreen {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final EditText query;
     private final TextView status;
-    private final Button refresh;
     private final ArrayAdapter<WikiSearch.Entry> rows;
     private final Map<String, ReadingHistory.Entry> history = new HashMap<>();
     private WikiSearchStore.Snapshot snapshot = new WikiSearchStore.Snapshot(List.of(), 0, 0);
@@ -46,8 +44,13 @@ final class SearchScreen {
     private int historyGeneration;
     private int queryGeneration;
     private boolean active;
+    private boolean started;
+    private boolean closed;
     private boolean loading;
     private boolean filtering;
+    private boolean cacheLoaded;
+    private boolean lastConnected;
+    private boolean refreshPending;
 
     SearchScreen(Activity activity, BooleanSupplier online) {
         this.activity = activity;
@@ -55,8 +58,6 @@ final class SearchScreen {
         store = new WikiSearchStore(activity);
         query = activity.findViewById(R.id.search_query);
         status = activity.findViewById(R.id.search_status);
-        refresh = activity.findViewById(R.id.search_refresh);
-        refresh.setOnClickListener(view -> load(true));
         ListView list = activity.findViewById(R.id.search_results);
         rows = new ArrayAdapter<>(activity, R.layout.search_row) {
             @Override
@@ -94,17 +95,12 @@ final class SearchScreen {
     }
 
     void setActive(boolean value) {
-        if (active == value) {
+        if (closed || active == value) {
             return;
         }
         active = value;
-        lifecycle++;
         historyGeneration++;
         cancelQuery();
-        if (indexTask != null) {
-            indexTask.cancel(true);
-        }
-        loading = false;
         if (active) {
             int generation = historyGeneration;
             ReadingHistory.run(activity, ReadingHistory::entries, entries -> {
@@ -119,21 +115,65 @@ final class SearchScreen {
                 }
                 rows.notifyDataSetChanged();
             });
-            load(false);
+            filter(false);
         } else {
             query.clearFocus();
             hideKeyboard();
         }
     }
 
-    void networkChanged() {
+    void start() {
+        if (started || closed) {
+            return;
+        }
+        started = true;
+        lastConnected = online.getAsBoolean();
+        load();
+    }
+
+    void stop() {
+        if (!started) {
+            return;
+        }
+        started = false;
+        lifecycle++;
+        refreshPending = false;
+        loading = false;
+        if (indexTask != null) {
+            indexTask.cancel(true);
+            indexTask = null;
+        }
         if (active) {
-            load(false);
+            showStatus();
+        }
+    }
+
+    void networkChanged() {
+        if (!started || closed) {
+            return;
+        }
+        boolean connected = online.getAsBoolean();
+        if (connected != lastConnected) {
+            lastConnected = connected;
+            if (connected) {
+                if (loading) {
+                    refreshPending = true;
+                } else {
+                    load();
+                }
+            } else {
+                refreshPending = false;
+            }
+        }
+        if (active) {
+            showStatus();
         }
     }
 
     void close() {
+        stop();
         setActive(false);
+        closed = true;
         handler.removeCallbacksAndMessages(null);
         indexWorker.shutdownNow();
         queryWorker.shutdownNow();
@@ -146,23 +186,19 @@ final class SearchScreen {
         }
     }
 
-    private void load(boolean force) {
-        if (!active || activity.isDestroyed()) {
+    private void load() {
+        if (!started || closed || loading || activity.isDestroyed()) {
             return;
-        }
-        if (indexTask != null) {
-            indexTask.cancel(true);
         }
         int generation = ++lifecycle;
         loading = true;
-        showStatus();
         boolean connected = online.getAsBoolean();
         indexTask = indexWorker.submit(() -> {
             WikiSearchStore.Snapshot saved = store.cached();
             postSnapshot(generation, saved, connected);
             if (connected) {
                 try {
-                    WikiSearchStore.Snapshot updated = store.refresh(force,
+                    WikiSearchStore.Snapshot updated = store.refresh(false,
                             partial -> postSnapshot(generation, partial, true));
                     postSnapshot(generation, updated, false);
                 } catch (IOException failure) {
@@ -177,12 +213,21 @@ final class SearchScreen {
 
     private void postSnapshot(int generation, WikiSearchStore.Snapshot updated, boolean stillLoading) {
         handler.post(() -> {
-            if (!active || generation != lifecycle || activity.isDestroyed()) {
+            if (!started || closed || generation != lifecycle || activity.isDestroyed()) {
                 return;
             }
             snapshot = updated;
+            cacheLoaded = true;
             loading = stillLoading;
-            filter(false);
+            if (active) {
+                filter(false);
+            }
+            if (!stillLoading && refreshPending) {
+                refreshPending = false;
+                if (online.getAsBoolean()) {
+                    load();
+                }
+            }
         });
     }
 
@@ -233,16 +278,21 @@ final class SearchScreen {
     }
 
     private void showStatus() {
-        refresh.setEnabled(!loading);
-        activity.findViewById(R.id.search_progress).setVisibility(loading ? View.VISIBLE : View.GONE);
-        int indexState = loading ? R.string.search_loading
-                : !online.getAsBoolean() ? (snapshot.sources() == 0 ? R.string.search_offline_empty
-                : R.string.search_offline)
-                : snapshot.failures() > 0 ? R.string.search_error
-                : snapshot.sources() < 4 ? R.string.search_incomplete : R.string.search_ready;
-        String resultState = activity.getString(query.getText().toString().trim().isEmpty() ? R.string.search_hint_detail
-                : filtering ? R.string.search_filtering : rows.isEmpty() ? R.string.search_no_results
-                : R.string.search_results_count, rows.getCount(), LIMIT);
-        status.setText(activity.getString(R.string.search_status_format, activity.getString(indexState), resultState));
+        int message;
+        if (snapshot.sources() == 0) {
+            message = !cacheLoaded ? 0
+                    : !online.getAsBoolean() ? R.string.search_offline_empty
+                    : !loading && snapshot.failures() > 0 ? R.string.search_error : 0;
+        } else if (query.getText().toString().trim().isEmpty()) {
+            message = R.string.search_hint_detail;
+        } else if (filtering) {
+            message = 0;
+        } else {
+            message = rows.isEmpty() ? R.string.search_no_results : R.string.search_results_count;
+        }
+        status.setVisibility(message == 0 ? View.GONE : View.VISIBLE);
+        if (message != 0) {
+            status.setText(activity.getString(message, rows.getCount(), LIMIT));
+        }
     }
 }

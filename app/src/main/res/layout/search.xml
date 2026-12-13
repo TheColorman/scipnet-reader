@@ -22,33 +22,12 @@
         android:textColor="@color/text_primary"
         android:textColorHint="@color/text_secondary" />
 
-    <LinearLayout
+    <TextView
+        android:id="@+id/search_status"
+        style="@style/ArchiveSecondary"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/search_status"
-            style="@style/ArchiveSecondary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:accessibilityLiveRegion="polite" />
-
-        <Button
-            android:id="@+id/search_refresh"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/search_refresh" />
-    </LinearLayout>
-
-    <ProgressBar
-        android:id="@+id/search_progress"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="3dp"
-        android:indeterminate="true"
+        android:accessibilityLiveRegion="polite"
         android:visibility="gone" />
 
     <ListView

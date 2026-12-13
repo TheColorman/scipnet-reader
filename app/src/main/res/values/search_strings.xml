@@ -2,17 +2,10 @@
 <resources>
     <string name="search_hint">SCP number, title, or author</string>
     <string name="search_hint_detail">Search SCPs, tales, GoI formats, and hubs.</string>
-    <string name="search_refresh">Refresh</string>
-    <string name="search_loading">Preparing search index… Saved results remain available.</string>
-    <string name="search_ready">Local index ready.</string>
-    <string name="search_incomplete">Partial index. Connect and refresh for more results.</string>
-    <string name="search_offline">Offline · searching saved index. Articles may need a connection.</string>
     <string name="search_offline_empty">Offline · no saved index. Connect to download it.</string>
-    <string name="search_error">Could not refresh all indexes. Saved results are shown; tap Refresh to retry.</string>
-    <string name="search_filtering">Searching…</string>
+    <string name="search_error">Search is unavailable. Check your connection and try again later.</string>
     <string name="search_no_results">No matching results in the available index.</string>
     <string name="search_results_count">Results shown: %1$d · limit: %2$d. Refine your search for more.</string>
     <string name="catalog_all_time_title">Top Rated Pages of All Time</string>
     <string name="search_author">By %1$s</string>
-    <string name="search_status_format">%1$s\n%2$s</string>
 </resources>

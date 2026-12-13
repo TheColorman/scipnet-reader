@@ -64,7 +64,10 @@ public final class MainActivity extends Activity {
 
                 @Override
                 public void onLost(Network network) {
-                    runOnUiThread(() -> searchScreen.networkChanged());
+                    runOnUiThread(() -> {
+                        networkLostDuringLoad = true;
+                        searchScreen.networkChanged();
+                    });
                 }
             };
     private WikiRepository repository;
@@ -90,6 +93,7 @@ public final class MainActivity extends Activity {
     private boolean started;
     private boolean loading;
     private boolean refreshing;
+    private boolean networkLostDuringLoad;
     private boolean refreshPending;
     private boolean hasCatalogData;
 
@@ -133,6 +137,11 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         started = true;
+        // Connectivity may have changed while callbacks were unregistered.
+        if (loading) {
+            networkLostDuringLoad = true;
+        }
+        searchScreen.start();
         searchScreen.setActive(navigation.getCheckedRadioButtonId() == R.id.nav_search);
         Downloads.resume(this);
         refreshOfflineViews();
@@ -146,6 +155,7 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         started = false;
         searchScreen.setActive(false);
+        searchScreen.stop();
         historyGeneration++;
         downloadUpdates.removeCallbacks(updateDownloads);
         if (connectivity != null) {
@@ -551,11 +561,12 @@ public final class MainActivity extends Activity {
             return;
         }
         if (loading) {
-            refreshPending |= refresh && !refreshing;
+            refreshPending |= refresh && (!refreshing || networkLostDuringLoad);
             return;
         }
         loading = true;
         refreshing = refresh;
+        networkLostDuringLoad = false;
         worker.execute(() -> loadCatalog(refresh));
     }
 
