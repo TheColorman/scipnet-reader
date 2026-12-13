@@ -40,6 +40,7 @@ final class WikiRenderer {
         void openArticle(String slug, String fragment);
         void openExternal(String url);
         void openImage(String url, String referer);
+        void openFootnote(String path);
     }
 
     private static final Map<String, String> RESPONSE_HEADERS = Map.of(
@@ -53,6 +54,7 @@ final class WikiRenderer {
     private static final Map<String, String> BUNDLED_ASSETS = Map.of(
             "/static/fallback.css", "text/css",
             "/static/layout.css", "text/css",
+            "/static/footnote.css", "text/css",
             "/static/compat.js", "text/javascript");
     // Measure the article itself, not the artificial Wiki shell or the warning screen.
     // Use the visual viewport so a pinched-in reader has to see the actual bottom.
@@ -397,6 +399,38 @@ final class WikiRenderer {
         view.getSettings().setTextZoom(percent);
     }
 
+    @SuppressWarnings("deprecation")
+    void showFootnote(WebView note, String path, int textZoom, int scrollY) {
+        WikiDocument document = page;
+        if (document == null || document.footnote(path) == null) {
+            return;
+        }
+        WebSettings settings = note.getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setBlockNetworkLoads(true);
+        settings.setJavaScriptEnabled(false);
+        settings.setDomStorageEnabled(false);
+        settings.setGeolocationEnabled(false);
+        settings.setTextZoom(textZoom);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(note, false);
+        note.setWebViewClient(new Client(path, scrollY));
+        note.loadUrl(document.origin + path);
+    }
+
+    String footnoteId(String path) {
+        WikiDocument document = page;
+        return document == null ? null : document.footnoteId(path);
+    }
+
+    String footnotePath(String id) {
+        WikiDocument document = page;
+        return document == null ? null : document.footnotePath(id);
+    }
+
     void setOriginalColors(boolean originalColors) {
         this.originalColors = originalColors;
         applyArticleDarkening();
@@ -443,9 +477,36 @@ final class WikiRenderer {
     }
 
     private final class Client extends WebViewClient {
+        private final String notePath;
+        private int noteScrollY;
+
+        Client() {
+            this(null, 0);
+        }
+
+        Client(String notePath, int noteScrollY) {
+            this.notePath = notePath;
+            this.noteScrollY = noteScrollY;
+        }
+
         @Override
         public void onPageFinished(WebView webView, String url) {
             WikiDocument document = page;
+            if (notePath != null) {
+                if (document != null && url.equals(document.origin + notePath) && noteScrollY > 0) {
+                    int scrollY = noteScrollY;
+                    noteScrollY = 0;
+                    webView.postVisualStateCallback(generation, new WebView.VisualStateCallback() {
+                        @Override
+                        public void onComplete(long id) {
+                            if (!closed && id == generation && page == document && webView.isAttachedToWindow()) {
+                                webView.scrollTo(0, scrollY);
+                            }
+                        }
+                    });
+                }
+                return;
+            }
             if (document == null || !(document.page.equals(url) || url.startsWith(document.page + "#"))) {
                 return;
             }
@@ -484,7 +545,7 @@ final class WikiRenderer {
         @Override
         public void onReceivedError(WebView webView, WebResourceRequest request, WebResourceError error) {
             WikiDocument document = page;
-            if (request.isForMainFrame() && document != null
+            if (notePath == null && request.isForMainFrame() && document != null
                     && request.getUrl().toString().startsWith(document.page)) {
                 failDisplay(generation, DisplayResult.NOT_AVAILABLE);
             }
@@ -497,7 +558,11 @@ final class WikiRenderer {
                 return true;
             }
             String url = request.getUrl().toString();
-            if (url.startsWith(document.page + "#")) {
+            if (notePath == null && url.startsWith(document.page + "#")) {
+                return false;
+            }
+            if (notePath != null && request.hasGesture()
+                    && url.startsWith(document.origin + notePath + "#")) {
                 return false;
             }
             WikiDocument.Link link = request.hasGesture() ? document.link(document.localPath(url)) : null;
@@ -506,6 +571,7 @@ final class WikiRenderer {
                     case ARTICLE -> navigation.openArticle(link.destination(), link.fragment());
                     case EXTERNAL -> navigation.openExternal(link.destination());
                     case IMAGE -> navigation.openImage(link.destination(), link.referer().toASCIIString());
+                    case FOOTNOTE -> navigation.openFootnote(link.destination());
                 }
             }
             return true;
@@ -524,9 +590,12 @@ final class WikiRenderer {
                 path = path.substring(0, fragment);
             }
             if (request.isForMainFrame()) {
-                return path.equals("/article")
-                        ? response("text/html", "UTF-8", new ByteArrayInputStream(document.html), document.csp(false))
-                        : blocked();
+                if (notePath == null && path.equals("/article")) {
+                    return response("text/html", "UTF-8", new ByteArrayInputStream(document.html), document.csp(false));
+                }
+                byte[] note = notePath != null && notePath.equals(path) ? document.footnote(path) : null;
+                return note == null ? blocked()
+                        : response("text/html", "UTF-8", new ByteArrayInputStream(note), document.csp(true));
             }
             try {
                 String bundled = BUNDLED_ASSETS.get(path);

@@ -6,6 +6,8 @@ import org.jsoup.nodes.DataNode;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
+import org.jsoup.safety.Cleaner;
+import org.jsoup.safety.Safelist;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +27,7 @@ import static org.scipnet.reader.WikiAssetCache.Kind;
 
 /** Rebuilds article markup and grants individual resources and links a per-document local URL. */
 final class WikiDocument {
-    enum Action { ARTICLE, EXTERNAL, IMAGE }
+    enum Action { ARTICLE, EXTERNAL, IMAGE, FOOTNOTE }
     record Link(Action action, String destination, URI referer, String fragment) {}
     record Resource(Kind kind, URI url, int depth) {}
     private record ResourceKey(Kind kind, URI url) {}
@@ -69,6 +71,8 @@ final class WikiDocument {
     private final Map<String, Resource> resources = new LinkedHashMap<>();
     private final Map<ResourceKey, String> resourcePaths = new LinkedHashMap<>();
     private final Map<String, Link> links = new LinkedHashMap<>();
+    private final Map<String, byte[]> footnotes = new LinkedHashMap<>();
+    private final Map<String, String> footnoteIds = new LinkedHashMap<>();
 
     WikiDocument(String slug, String pageUrl, String rawHtml, int scrollY) {
         this(slug, pageUrl, rawHtml, scrollY, false);
@@ -131,7 +135,119 @@ final class WikiDocument {
             }
         }
         articleTargets = followLinks ? collectArticleTargets(content) : List.of();
+        prepareFootnotes(content);
         html = bytes(result);
+    }
+
+    private void prepareFootnotes(Element content) {
+        Safelist safe = Safelist.relaxed()
+                .addAttributes(":all", "class", "style", "dir", "lang", "title", "id")
+                .addAttributes("a", "name")
+                .addProtocols("a", "href", "https")
+                .addProtocols("img", "src", "https", "data");
+        Map<Element, String> prepared = new LinkedHashMap<>();
+        Map<String, Element> ids = new LinkedHashMap<>();
+        for (Element element : content.select("[id]")) {
+            ids.putIfAbsent(element.id(), element);
+        }
+        Set<Element> rejected = new LinkedHashSet<>();
+        int totalChars = 0;
+        for (Element anchor : content.select("a[href^=#footnote-]")) {
+            String id = anchor.attr("href").substring(1);
+            Element target = ids.get(id);
+            if (target == null || !target.hasClass("footnote-footer") || target == anchor
+                    || anchor.closest(".footnote-footer") != null) {
+                continue;
+            }
+            String path = prepared.get(target);
+            byte[] noteBytes = null;
+            if (path == null) {
+                if (footnotes.size() >= 256 || rejected.contains(target)) {
+                    continue;
+                }
+                int length = target.outerHtml().length();
+                if (length > MAX_ARTICLE_CHARS - totalChars) {
+                    rejected.add(target);
+                    continue;
+                }
+                totalChars += length;
+                path = "/footnote/" + footnotes.size();
+                Document fragment = Document.createShell("");
+                fragment.body().appendChild(target.clone());
+                for (Element image : fragment.select("img[src^=data:]")) {
+                    if (!dataAsset(image.attr("src"), Kind.IMAGE)) {
+                        image.removeAttr("src");
+                    }
+                }
+                for (Element link : fragment.select("a[href^=#]")) {
+                    String fragmentId = link.attr("href").substring(1);
+                    if (fragmentId.isEmpty()) {
+                        continue;
+                    }
+                    Element local = fragment.getElementById(fragmentId);
+                    if (local == null) {
+                        for (Element named : fragment.select("a[name]")) {
+                            if (fragmentId.equals(named.attr("name"))) {
+                                local = named;
+                                break;
+                            }
+                        }
+                    }
+                    String destination;
+                    if (local != null) {
+                        try {
+                            destination = origin + path + new URI(null, null, null, fragmentId).toASCIIString();
+                        } catch (java.net.URISyntaxException invalid) {
+                            destination = null;
+                        }
+                    } else {
+                        destination = registerLink(Action.ARTICLE, slug, fragmentId);
+                    }
+                    if (destination == null) {
+                        link.removeAttr("href");
+                    } else {
+                        link.attr("href", destination);
+                    }
+                }
+                Document cleaned = new Cleaner(safe).clean(fragment);
+                Document note = shell();
+                note.head().appendElement("link").attr("rel", "stylesheet")
+                        .attr("href", origin + "/static/footnote.css");
+                moveChildren(cleaned.body(), note.body());
+                noteBytes = bytes(note);
+            }
+            String link = registerLink(Action.FOOTNOTE, path);
+            if (link != null) {
+                if (noteBytes != null) {
+                    footnotes.put(path, noteBytes);
+                    footnoteIds.put(id, path);
+                    prepared.put(target, path);
+                }
+                anchor.attr("href", link);
+                for (Attribute attribute : anchor.attributes().asList()) {
+                    if (attribute.getKey().toLowerCase(Locale.ROOT).startsWith("on")) {
+                        anchor.removeAttr(attribute.getKey());
+                    }
+                }
+            }
+        }
+    }
+
+    byte[] footnote(String path) {
+        return footnotes.get(path);
+    }
+
+    String footnotePath(String id) {
+        return footnoteIds.get(id);
+    }
+
+    String footnoteId(String path) {
+        for (Map.Entry<String, String> entry : footnoteIds.entrySet()) {
+            if (entry.getValue().equals(path)) {
+                return entry.getKey();
+            }
+        }
+        return null;
     }
 
     private List<String> collectArticleTargets(Element content) {
@@ -366,6 +482,11 @@ final class WikiDocument {
             String id = anchor.id();
             if (id.startsWith("footnoteref-")) {
                 anchor.attr("href", "#footnote-" + id.substring("footnoteref-".length()));
+            } else {
+                Element footer = anchor.closest(".footnote-footer[id^=footnote-]");
+                if (footer != null && anchor == footer.selectFirst("a")) {
+                    anchor.attr("href", "#footnoteref-" + footer.id().substring("footnote-".length()));
+                }
             }
             return;
         }

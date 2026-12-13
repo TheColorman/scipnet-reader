@@ -2,12 +2,15 @@ package org.scipnet.reader;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
@@ -15,11 +18,17 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.Toolbar;
@@ -77,6 +86,11 @@ public final class ArticleActivity extends AppearanceActivity {
     private boolean webFocusable;
     private boolean webFocusableInTouchMode;
     private int webDescendantFocusability;
+    private Dialog footnoteDialog;
+    private WebView footnoteView;
+    private String footnoteId;
+    private String restoreFootnoteId;
+    private int restoreFootnoteScroll;
     private String pendingDownloadSlug;
     private String pendingDownloadTitle;
     private int pendingDownloadDepth;
@@ -97,6 +111,8 @@ public final class ArticleActivity extends AppearanceActivity {
             pendingDownloadSlug = savedInstanceState.getString("download_slug");
             pendingDownloadTitle = savedInstanceState.getString("download_title");
             pendingDownloadDepth = savedInstanceState.getInt("download_depth");
+            restoreFootnoteId = savedInstanceState.getString("footnote_id");
+            restoreFootnoteScroll = savedInstanceState.getInt("footnote_scroll");
         }
         slug = getIntent().getStringExtra(EXTRA_SLUG);
         fragment = getIntent().getStringExtra(EXTRA_FRAGMENT);
@@ -144,6 +160,11 @@ public final class ArticleActivity extends AppearanceActivity {
             @Override
             public void openImage(String url, String referer) {
                 showImage(url, referer);
+            }
+
+            @Override
+            public void openFootnote(String path) {
+                showFootnote(path);
             }
         });
         webView.setOnTouchListener((view, event) -> {
@@ -200,6 +221,8 @@ public final class ArticleActivity extends AppearanceActivity {
         state.putString("download_slug", pendingDownloadSlug);
         state.putString("download_title", pendingDownloadTitle);
         state.putInt("download_depth", pendingDownloadDepth);
+        state.putString("footnote_id", footnoteId != null ? footnoteId : restoreFootnoteId);
+        state.putInt("footnote_scroll", footnoteView != null ? footnoteView.getScrollY() : restoreFootnoteScroll);
         if (webView != null) {
             state.putInt(SCROLL_Y, scrollRestored ? renderer.scrollPositionForSave() : restoredScrollY);
         }
@@ -234,6 +257,9 @@ public final class ArticleActivity extends AppearanceActivity {
     @Override
     protected void onDestroy() {
         worker.shutdownNow();
+        if (footnoteDialog != null) {
+            footnoteDialog.dismiss();
+        }
         if (renderer != null) {
             webView.removeCallbacks(finishReader);
             webView.removeCallbacks(checkGate);
@@ -322,6 +348,105 @@ public final class ArticleActivity extends AppearanceActivity {
             showCurrent.run();
         });
         showCurrent.run();
+    }
+
+    private void showFootnote(String path) {
+        showFootnote(path, 0);
+    }
+
+    private void showFootnote(String path, int scrollY) {
+        String id = renderer.footnoteId(path);
+        if (id == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (footnoteDialog != null) {
+            footnoteDialog.dismiss();
+        }
+        Dialog dialog = new Dialog(this);
+        footnoteDialog = dialog;
+        footnoteId = id;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        android.util.TypedValue background = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.colorBackground, background, true);
+        panel.setBackgroundColor(background.data);
+        float density = getResources().getDisplayMetrics().density;
+        FrameLayout handle = new FrameLayout(this);
+        View handleBar = new View(this);
+        GradientDrawable handleShape = new GradientDrawable();
+        android.util.TypedValue foreground = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.textColorPrimary, foreground, true);
+        int color = foreground.resourceId != 0 ? getColor(foreground.resourceId) : foreground.data;
+        handleShape.setColor(Color.argb(120, Color.red(color), Color.green(color), Color.blue(color)));
+        handleShape.setCornerRadius(3 * density);
+        handleBar.setBackground(handleShape);
+        FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams((int) (48 * density), (int) (6 * density), Gravity.CENTER);
+        handle.addView(handleBar, barParams);
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        panel.addView(handle, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (int) (32 * density)));
+        Button close = new Button(this);
+        close.setText(R.string.footnote_close);
+        close.setOnClickListener(v -> dialog.dismiss());
+        panel.addView(close);
+        FootnoteSwipe handleSwipe = new FootnoteSwipe(80 * density);
+        handle.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> handleSwipe.start(event.getRawX(), event.getRawY(), true);
+                case MotionEvent.ACTION_MOVE -> {
+                    if (handleSwipe.move(event.getRawX(), event.getRawY(), true)) {
+                        handleSwipe.cancel();
+                        dialog.dismiss();
+                    }
+                }
+                case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP -> handleSwipe.cancel();
+            }
+            return true;
+        });
+        FootnoteSwipe swipe = new FootnoteSwipe(80 * density);
+        WebView note = new WebView(this) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN -> swipe.start(event.getRawX(), event.getRawY(), !canScrollVertically(-1));
+                    case MotionEvent.ACTION_MOVE -> {
+                        if (swipe.move(event.getRawX(), event.getRawY(), !canScrollVertically(-1))) {
+                            swipe.cancel();
+                            MotionEvent cancel = MotionEvent.obtain(event);
+                            cancel.setAction(MotionEvent.ACTION_CANCEL);
+                            super.dispatchTouchEvent(cancel);
+                            cancel.recycle();
+                            dialog.dismiss();
+                            return true;
+                        }
+                    }
+                    case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP -> swipe.cancel();
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
+        footnoteView = note;
+        panel.addView(note, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        dialog.setContentView(panel);
+        dialog.setOnDismissListener(ignored -> {
+            if (footnoteDialog == dialog) {
+                footnoteDialog = null;
+                footnoteId = null;
+                footnoteView = null;
+            }
+            panel.removeView(note);
+            note.destroy();
+            webView.requestFocus();
+        });
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setGravity(Gravity.BOTTOM);
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    (int) (getResources().getDisplayMetrics().heightPixels * 0.65f));
+        }
+        renderer.showFootnote(note, path,
+                Math.round(textSize * getResources().getConfiguration().fontScale), scrollY);
     }
 
     private void changeTextSize(int requested) {
@@ -414,6 +539,14 @@ public final class ArticleActivity extends AppearanceActivity {
                         webView.setDescendantFocusability(webDescendantFocusability);
                         webView.setFocusableInTouchMode(webFocusableInTouchMode);
                         webView.setFocusable(webFocusable);
+                        if (restoreFootnoteId != null) {
+                            String notePath = renderer.footnotePath(restoreFootnoteId);
+                            restoreFootnoteId = null;
+                            if (notePath != null) {
+                                showFootnote(notePath, restoreFootnoteScroll);
+                            }
+                            restoreFootnoteScroll = 0;
+                        }
                     } else {
                         showPageError(displayed == WikiRenderer.DisplayResult.RENDER_FAILED
                                 ? R.string.page_render_failed : R.string.page_unavailable);

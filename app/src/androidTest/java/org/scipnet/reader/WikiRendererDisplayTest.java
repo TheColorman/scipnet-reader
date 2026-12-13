@@ -41,6 +41,7 @@ public class WikiRendererDisplayTest extends ActivityInstrumentationTestCase2<Ar
                 public void openArticle(String slug, String fragment) {}
                 public void openExternal(String url) {}
                 public void openImage(String url, String referer) {}
+                public void openFootnote(String path) {}
             });
             renderer.set(instance);
             instance.show("first", "https://scp-wiki.wikidot.com/first", "<p>First</p>",
@@ -90,6 +91,7 @@ public class WikiRendererDisplayTest extends ActivityInstrumentationTestCase2<Ar
                 public void openArticle(String slug, String fragment) {}
                 public void openExternal(String url) {}
                 public void openImage(String url, String referer) {}
+                public void openFootnote(String path) {}
             });
             renderer.set(instance);
             view.setOnScrollChangeListener((v, x, y, oldX, oldY) -> instance.onReaderScroll(y));
@@ -128,6 +130,21 @@ public class WikiRendererDisplayTest extends ActivityInstrumentationTestCase2<Ar
         });
         try {
             assertTrue("Image request did not start", imageRequested.await(10, TimeUnit.SECONDS));
+            boolean committed = false;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            while (!committed && System.nanoTime() < deadline) {
+                CountDownLatch checked = new CountDownLatch(1);
+                AtomicReference<String> value = new AtomicReference<>();
+                runTestOnUiThread(() -> web.get().evaluateJavascript(
+                        "!!document.getElementById('page-content')", answer -> {
+                            value.set(answer);
+                            checked.countDown();
+                        }));
+                assertTrue("DOM check timed out", checked.await(2, TimeUnit.SECONDS));
+                committed = "true".equals(value.get());
+                if (!committed) Thread.sleep(100);
+            }
+            assertTrue("Article DOM did not commit while image was pending", committed);
             Field generation = WikiRenderer.class.getDeclaredField("generation");
             generation.setAccessible(true);
             Field timeout = WikiRenderer.class.getDeclaredField("displayTimeout");
@@ -198,6 +215,7 @@ public class WikiRendererDisplayTest extends ActivityInstrumentationTestCase2<Ar
                 public void openArticle(String slug, String fragment) {}
                 public void openExternal(String url) {}
                 public void openImage(String url, String referer) {}
+                public void openFootnote(String path) {}
             });
             try {
                 instance.show("missing", "https://scp-wiki.wikidot.com/missing",

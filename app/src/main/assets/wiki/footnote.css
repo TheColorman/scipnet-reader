@@ -1,0 +1,10 @@
+html { color-scheme: light dark; }
+body { margin: 1em; overflow-wrap: anywhere; font: 1em/1.5 sans-serif; }
+img { max-width: 100%; height: auto; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The drawer deliberately runs no scripts, so expose script-controlled content. */
+.collapsible-block-unfolded, .yui-content > * { display: block !important; visibility: visible !important; }
+@media (prefers-color-scheme: dark) {
+  body { background: #202124; color: #eee; }
+  a { color: #9ecbff; }
+}
