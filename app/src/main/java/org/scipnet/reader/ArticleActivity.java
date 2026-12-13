@@ -55,6 +55,7 @@ public final class ArticleActivity extends AppearanceActivity {
     private static final String LICENSE_URL = "https://creativecommons.org/licenses/by-sa/3.0/";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService pageWorker = Executors.newSingleThreadExecutor();
     private final Runnable checkProgress = this::checkReadingProgress;
     private final Runnable checkGate = this::checkGate;
     private final Runnable finishReader = this::finishReader;
@@ -91,6 +92,14 @@ public final class ArticleActivity extends AppearanceActivity {
     private String footnoteId;
     private String restoreFootnoteId;
     private int restoreFootnoteScroll;
+    private long loadGeneration;
+    private long renderGeneration;
+    private boolean renderReady;
+    private boolean renderHasWarning;
+    private boolean readerInteracted;
+    private boolean awaitingCanonical;
+    private WikiRepository.Page pendingUpgrade;
+    private WikiRepository.Page upgradeFrom;
     private String pendingDownloadSlug;
     private String pendingDownloadTitle;
     private int pendingDownloadDepth;
@@ -134,6 +143,9 @@ public final class ArticleActivity extends AppearanceActivity {
             if (renderer != null) {
                 renderer.onReaderScroll(y);
             }
+            if (renderReady && y != oldY) {
+                readerInteracted = true;
+            }
             if (trackProgress() && articleVisible && y > oldY && !view.canScrollVertically(1)) {
                 // Queue completion before the reader can leave, even between DOM checks.
                 saveReadingHistory(true, false);
@@ -168,14 +180,19 @@ public final class ArticleActivity extends AppearanceActivity {
             }
         });
         webView.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                readerInteracted = true;
+            }
             renderer.onReaderInteraction();
             return false;
         });
         webView.setOnGenericMotionListener((view, event) -> {
+            readerInteracted = true;
             renderer.onReaderInteraction();
             return false;
         });
         webView.setOnKeyListener((view, keyCode, event) -> {
+            readerInteracted = true;
             renderer.onReaderInteraction();
             return false;
         });
@@ -192,6 +209,7 @@ public final class ArticleActivity extends AppearanceActivity {
         if (renderer != null) {
             renderer.onResume();
         }
+        applyPendingUpgrade();
         scheduleGateCheck();
         textSize = getSharedPreferences("reader", MODE_PRIVATE).getInt(TEXT_SIZE, DEFAULT_SIZE);
         applyTextSize();
@@ -257,6 +275,7 @@ public final class ArticleActivity extends AppearanceActivity {
     @Override
     protected void onDestroy() {
         worker.shutdownNow();
+        pageWorker.shutdownNow();
         if (footnoteDialog != null) {
             footnoteDialog.dismiss();
         }
@@ -463,6 +482,76 @@ public final class ArticleActivity extends AppearanceActivity {
     }
 
     private void loadPage() {
+        long requested = ++loadGeneration;
+        pendingUpgrade = null;
+        upgradeFrom = null;
+        awaitingCanonical = false;
+        showReaderCover();
+        pageWorker.execute(() -> {
+            WikiRepository.Page saved = null;
+            try {
+                saved = repository.cachedPage(slug);
+            } catch (IOException exception) {
+                Log.w(TAG, "Could not read the saved page", exception);
+            }
+            ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
+            boolean online = connectivity == null || connectivity.getActiveNetwork() != null;
+            boolean refreshing = saved != null && refreshCachedInBackground(saved, online);
+            if (saved != null) {
+                WikiRepository.Page cached = saved;
+                runOnUiThread(() -> {
+                    if (currentLoad(requested)) {
+                        awaitingCanonical = refreshing;
+                        displayPage(cached);
+                    }
+                });
+                if (!refreshing) {
+                    return;
+                }
+            }
+            if (online) {
+                try {
+                    WikiRepository.Page fetched = repository.fetchPage(slug);
+                    if (fetched != null) {
+                        WikiRepository.Page cached = saved;
+                        runOnUiThread(() -> {
+                            if (!currentLoad(requested)) {
+                                return;
+                            }
+                            if (cached == null) {
+                                awaitingCanonical = false;
+                                displayPage(fetched);
+                            } else if (cached.hasIncompleteSnapshot() && !fetched.hasIncompleteSnapshot()
+                                    && page == cached) {
+                                upgradeFrom = cached;
+                                pendingUpgrade = fetched;
+                                applyPendingUpgrade();
+                            } else {
+                                awaitingCanonical = false;
+                                scheduleProgressCheck(0);
+                            }
+                        });
+                        return;
+                    }
+                } catch (IOException exception) {
+                    Log.w(TAG, "Could not fetch the page", exception);
+                }
+            }
+            runOnUiThread(() -> {
+                if (!currentLoad(requested)) {
+                    return;
+                }
+                awaitingCanonical = false;
+                if (page == null) {
+                    showPageError();
+                } else {
+                    scheduleProgressCheck(0);
+                }
+            });
+        });
+    }
+
+    private void showReaderCover() {
         findViewById(R.id.reader_status).setVisibility(View.VISIBLE);
         webView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         webView.clearFocus();
@@ -473,40 +562,53 @@ public final class ArticleActivity extends AppearanceActivity {
         findViewById(R.id.retry_page).setVisibility(View.GONE);
         findViewById(R.id.open_source).setVisibility(View.GONE);
         ((TextView) findViewById(R.id.page_status)).setText(R.string.page_loading);
-        worker.execute(() -> {
-            WikiRepository.Page saved = null;
-            try {
-                saved = repository.cachedPage(slug);
-            } catch (IOException exception) {
-                Log.w(TAG, "Could not read the saved page", exception);
-            }
-            ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
-            boolean online = connectivity == null || connectivity.getActiveNetwork() != null;
-            if (saved != null && (!online || !saved.hasIncompleteSnapshot())) {
-                WikiRepository.Page cached = saved;
-                runOnUiThread(() -> displayPage(cached));
-                return;
-            }
-            if (online) {
-                try {
-                    WikiRepository.Page fetched = repository.fetchPage(slug);
-                    if (fetched != null) {
-                        runOnUiThread(() -> displayPage(fetched));
-                        return;
-                    }
-                } catch (IOException exception) {
-                    Log.w(TAG, "Could not fetch the page", exception);
-                }
-            }
-            runOnUiThread(this::showPageError);
-        });
+    }
+
+    static boolean refreshCachedInBackground(WikiRepository.Page saved, boolean online) {
+        return online && saved.hasIncompleteSnapshot();
+    }
+
+    private boolean currentLoad(long requested) {
+        return requested == loadGeneration && !isDestroyed() && !isFinishing();
+    }
+
+    private void applyPendingUpgrade() {
+        if (pendingUpgrade == null || page != upgradeFrom || !resumed || !renderReady
+                || isDestroyed() || isFinishing()) {
+            return;
+        }
+        WikiRepository.Page upgraded = pendingUpgrade;
+        pendingUpgrade = null;
+        upgradeFrom = null;
+        if (!mayReplaceCached(renderHasWarning, readerInteracted || footnoteDialog != null
+                || restoreFootnoteId != null)) {
+            // Don't interrupt reading or reset interactive state; use the cache next time.
+            awaitingCanonical = false;
+            scheduleProgressCheck(0);
+            return;
+        }
+        awaitingCanonical = false;
+        restoredScrollY = webView.getScrollY();
+        displayPage(upgraded);
+    }
+
+    static boolean mayReplaceCached(boolean warning, boolean interacted) {
+        return !warning && !interacted;
     }
 
     private void displayPage(WikiRepository.Page loaded) {
         if (isDestroyed() || isFinishing()) {
             return;
         }
+        showReaderCover();
         page = loaded;
+        long rendering = ++renderGeneration;
+        renderReady = false;
+        articleReady = false;
+        articleVisible = false;
+        scrollRestored = false;
+        awaitingGate = false;
+        checkingProgress = false;
         if (isBrowserUrl(loaded.url())) {
             sourceUrl = loaded.url();
         }
@@ -517,6 +619,11 @@ public final class ArticleActivity extends AppearanceActivity {
         applyTextSize();
         renderer.show(loaded.slug(), sourceUrl, loaded.html(), fragment, restoredScrollY,
                 warning -> {
+                    if (isDestroyed() || isFinishing() || rendering != renderGeneration) {
+                        return;
+                    }
+                    renderReady = true;
+                    renderHasWarning = warning;
                     scrollRestored = !warning;
                     awaitingGate = warning;
                     scheduleGateCheck();
@@ -530,7 +637,7 @@ public final class ArticleActivity extends AppearanceActivity {
                     }
                     scheduleProgressCheck(0);
                 }, displayed -> {
-                    if (isDestroyed() || isFinishing()) {
+                    if (isDestroyed() || isFinishing() || rendering != renderGeneration) {
                         return;
                     }
                     if (displayed == WikiRenderer.DisplayResult.READY) {
@@ -547,6 +654,7 @@ public final class ArticleActivity extends AppearanceActivity {
                             }
                             restoreFootnoteScroll = 0;
                         }
+                        applyPendingUpgrade();
                     } else {
                         showPageError(displayed == WikiRenderer.DisplayResult.RENDER_FAILED
                                 ? R.string.page_render_failed : R.string.page_unavailable);
@@ -571,13 +679,14 @@ public final class ArticleActivity extends AppearanceActivity {
         }
         // The local compatibility script reveals the gate and restores its scroll
         // synchronously on Continue. This read-only query needs no native bridge.
+        long rendering = renderGeneration;
         webView.evaluateJavascript("""
                 (() => {
                     const gate = document.querySelector('[data-scipnet-gated]');
                     return !!gate && !gate.hasAttribute('data-scipnet-hidden');
                 })()
                 """, revealed -> {
-            if (isDestroyed() || !awaitingGate) {
+            if (isDestroyed() || rendering != renderGeneration || !awaitingGate) {
                 return;
             }
             if ("true".equals(revealed)) {
@@ -590,7 +699,12 @@ public final class ArticleActivity extends AppearanceActivity {
     }
 
     private boolean canRecordProgress() {
-        return articleReady && !read && !completionQueued && !isFinishing() && !isDestroyed();
+        return articleReady && isReadingContentResolved(page, awaitingCanonical) && !read && !completionQueued
+                && !isFinishing() && !isDestroyed();
+    }
+
+    static boolean isReadingContentResolved(WikiRepository.Page page, boolean awaitingCanonical) {
+        return page != null && (!page.hasIncompleteSnapshot() || !awaitingCanonical);
     }
 
     private void scheduleProgressCheck(long delay) {

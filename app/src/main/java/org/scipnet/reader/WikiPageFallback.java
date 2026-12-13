@@ -36,11 +36,30 @@ final class WikiPageFallback {
             // show the credited author itself; otherwise preserve the source markup.
             content.select("ul.creditRate:has(#u-credit-view)").remove();
         }
-        // Keep the content wrapper and relative links for the existing isolated renderer.
+        // The renderer sanitizes these styles and resolves their relative URLs against
+        // the canonical page. Do not copy scripts or the surrounding Wiki chrome.
         page.outputSettings().prettyPrint(false);
         boolean profile = page.select("#main-content .page-tags a").stream()
                 .anyMatch(tag -> "author".equals(tag.text()) || "artist".equals(tag.text()));
-        return new Article(title == null ? null : title.text(), creator, content.outerHtml(), profile);
+        Document article = Document.createShell(page.baseUri());
+        article.outputSettings().prettyPrint(false);
+        for (Element style : page.head().select("style, link[href][rel]")) {
+            Element copy = style.clone();
+            if (style.normalName().equals("link")) {
+                var tokens = java.util.Arrays.asList(style.attr("rel").toLowerCase(java.util.Locale.ROOT)
+                        .trim().split("\\s+"));
+                // Alternate stylesheets are disabled unless selected by the user.
+                // The reader has no stylesheet switcher, so don't activate them.
+                if (!tokens.contains("stylesheet") || tokens.contains("alternate")) {
+                    continue;
+                }
+                // WikiDocument accepts exactly this rel; retain other attributes.
+                copy.attr("rel", "stylesheet");
+            }
+            article.head().appendChild(copy);
+        }
+        article.body().appendChild(content.clone());
+        return new Article(title == null ? null : title.text(), creator, article.outerHtml(), profile);
     }
 
     private static String creditedAuthor(Element content) {

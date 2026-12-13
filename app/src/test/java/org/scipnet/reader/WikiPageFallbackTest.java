@@ -50,6 +50,47 @@ public class WikiPageFallbackTest {
         assertTrue(multiple.html().contains("u-credit-view"));
     }
 
+    @Test
+    public void preservesAuthoredHeadStylesAndContentWithoutWikiChromeOrScripts() throws Exception {
+        var article = WikiPageFallback.extract(Jsoup.parse("""
+                <html><head><style>.first { color: red }</style>
+                <link rel="preload stylesheet" href="/local--code/component:test/1">
+                <link rel="alternate stylesheet" href="/optional.css" title="Alternate">
+                <script>bad()</script><style>.second { color: blue }</style></head>
+                <body><div id="header">Chrome</div><div id="main-content">
+                <div id="page-title">Title</div><div id="page-content">
+                <img src="/local--files/example/image.png"><a href="/another">Next</a>
+                </div></div></body></html>
+                """));
+        var html = Jsoup.parse(article.html());
+        var styles = html.head().select("style, link");
+        assertEquals(3, styles.size());
+        assertTrue(styles.get(0).data().contains(".first"));
+        assertEquals("/local--code/component:test/1", styles.get(1).attr("href"));
+        assertEquals("stylesheet", styles.get(1).attr("rel"));
+        assertTrue(styles.get(2).data().contains(".second"));
+        assertEquals("/local--files/example/image.png", html.selectFirst("img").attr("src"));
+        assertEquals("/another", html.selectFirst("#page-content a").attr("href"));
+        assertTrue(html.select("script, #header").isEmpty());
+        var rendered = new WikiDocument("example", "https://scp-wiki.wikidot.com/example",
+                article.html(), 0);
+        var safe = Jsoup.parse(new String(rendered.html, java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue(safe.head().select("style").stream().anyMatch(style -> style.data().contains(".first")));
+        assertTrue(safe.head().select("style").stream().anyMatch(style -> style.data().contains(".second")));
+        assertTrue(safe.head().select("link").stream()
+                .anyMatch(link -> link.attr("href").startsWith(rendered.origin + "/")));
+    }
+
+    @Test
+    public void everyApiSnapshotIsEligibleForCanonicalUpgrade() {
+        for (String slug : java.util.List.of("scp-2521", "scp-049", "any-tale", "scp-front-jp")) {
+            assertTrue(new WikiRepository.Page(slug, "", "", "", "body", false, false)
+                    .hasIncompleteSnapshot());
+            assertFalse(new WikiRepository.Page(slug, "", "", "", "body", false, true)
+                    .hasIncompleteSnapshot());
+        }
+    }
+
     private static WikiPageFallback.Article extract(String credits) throws Exception {
         return WikiPageFallback.extract(Jsoup.parse("""
                 <div id="main-content"><div id="page-title">Title</div>
