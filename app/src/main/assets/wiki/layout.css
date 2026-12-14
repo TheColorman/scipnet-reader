@@ -19,6 +19,9 @@ html body #main-content {
 #page-content img { max-width: 100%; }
 #page-content :is(iframe, .scp-image-block, .image-block) { max-width: 100%; }
 #page-content iframe { box-sizing: border-box; }
+/* Wikidot normally sizes HTML blocks using scripts inside the frame. Those scripts
+   are disabled in the reader, so give unsized blocks room to show their content. */
+#page-content iframe.html-block-iframe:not([height]):not([style*="height" i]) { min-height: 100px; }
 #page-content pre { max-width: 100%; overflow-x: auto; }
 #page-content [data-scipnet-hidden] { display: none !important; }
 .scipnet-embed-note { display: block; margin: .4em 0; font-size: .9em; }

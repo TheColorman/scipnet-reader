@@ -72,6 +72,54 @@ public class WikiRendererDisplayTest extends ActivityInstrumentationTestCase2<Ar
         checkFallbackScroll(true);
     }
 
+    public void testUnsizedWikiEmbedsRemainVisibleWithoutFrameScripts() throws Throwable {
+        ArticleActivity activity = getActivity();
+        CountDownLatch checked = new CountDownLatch(1);
+        AtomicReference<String> result = new AtomicReference<>();
+        AtomicReference<WikiRenderer> renderer = new AtomicReference<>();
+        runTestOnUiThread(() -> {
+            WebView view = new WebView(activity);
+            ((ViewGroup) activity.findViewById(android.R.id.content)).addView(view,
+                    new ViewGroup.LayoutParams(600, 800));
+            WikiRenderer instance = new WikiRenderer(activity, view, new WikiRenderer.Navigation() {
+                public void openArticle(String slug, String fragment) {}
+                public void openExternal(String url) {}
+                public void openImage(String url, String referer) {}
+                public void openFootnote(String path) {}
+            });
+            renderer.set(instance);
+            instance.onResume();
+            instance.show("example", "https://scpwiki.com/example", """
+                    <style>.html-block-iframe { height: 0; }</style>
+                    <iframe class="html-block-iframe" src="/example/html/abc-123"></iframe>
+                    <iframe class="html-block-iframe" style="height:0" src="/example/html/def-456"></iframe>
+                    """, null, 0, warning -> {}, displayed -> {
+                if (displayed != WikiRenderer.DisplayResult.READY) {
+                    result.set(displayed.toString());
+                    checked.countDown();
+                    return;
+                }
+                view.evaluateJavascript("""
+                        (() => {
+                          const frames = document.querySelectorAll('iframe.html-block-iframe');
+                          return frames.length === 2
+                            && frames[0].getBoundingClientRect().height >= 100
+                            && frames[1].getBoundingClientRect().height === 0;
+                        })()
+                        """, value -> {
+                    result.set(value);
+                    checked.countDown();
+                });
+            });
+        });
+        try {
+            assertTrue("Embed layout check timed out", checked.await(35, TimeUnit.SECONDS));
+            assertEquals("true", result.get());
+        } finally {
+            runTestOnUiThread(() -> renderer.get().close());
+        }
+    }
+
     private void checkFallbackScroll(boolean interacted) throws Throwable {
         ArticleActivity activity = getActivity();
         CountDownLatch imageRequested = new CountDownLatch(1);
@@ -99,6 +147,11 @@ public class WikiRendererDisplayTest extends ActivityInstrumentationTestCase2<Ar
             view.setWebViewClient(new WebViewClient() {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest request) {
+                    if (request.getUrl().getPath().startsWith("/style/")) {
+                        // Keep this fixture's pre-image height deterministic regardless of network or cache.
+                        return new WebResourceResponse("text/css", "UTF-8",
+                                new ByteArrayInputStream(new byte[0]));
+                    }
                     if (request.getUrl().getPath().startsWith("/image/")) {
                         imageRequested.countDown();
                         try {
