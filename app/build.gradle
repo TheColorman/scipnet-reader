@@ -13,8 +13,8 @@ android {
         minSdk 30
         targetSdk 35
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
-        versionCode 3
-        versionName '0.2.0-rc.2'
+        versionCode 4
+        versionName '0.2.0'
     }
 
     compileOptions {

@@ -20,7 +20,7 @@ let
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "scipnet-reader";
-  version = "0.2.0-rc.2";
+  version = "0.2.0";
   src = lib.fileset.toSource {
     root = ../../..;
     fileset = lib.fileset.unions [
